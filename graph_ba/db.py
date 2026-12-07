@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import Optional, List, Tuple
 
 from .config import CONFIG_FILENAME
+from .jdm_provider import load_jdm_provider_graph, provider_jdm_files
+from .junit_provider import load_junit_provider_graph, provider_junit_files
 from .provider_graph import load_provider_graph, provider_graph_files
 
 DB_PATH = Path.cwd() / "reports" / "graph.db"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -28,7 +30,8 @@ CREATE TABLE IF NOT EXISTS artifacts (
     line_number INTEGER NOT NULL DEFAULT 0,
     defined     INTEGER NOT NULL DEFAULT 1,
     provider    TEXT NOT NULL DEFAULT '',
-    test_level  TEXT NOT NULL DEFAULT ''
+    test_level  TEXT NOT NULL DEFAULT '',
+    example     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS artifact_origins (
@@ -57,6 +60,16 @@ CREATE TABLE IF NOT EXISTS test_runs (
     finished_at TEXT NOT NULL,
     evidence    TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (test_id, provider, run_id)
+);
+
+CREATE TABLE IF NOT EXISTS provider_diagnostics (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider    TEXT NOT NULL,
+    gate        TEXT NOT NULL,
+    rule        TEXT NOT NULL,
+    node_id     TEXT NOT NULL DEFAULT '',
+    severity    TEXT NOT NULL DEFAULT 'ERR',
+    message     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS relation_types (
@@ -144,6 +157,7 @@ def _drop_schema(conn: sqlite3.Connection) -> None:
         DROP TABLE IF EXISTS semantic_clusters;
         DROP TABLE IF EXISTS edges;
         DROP TABLE IF EXISTS test_runs;
+        DROP TABLE IF EXISTS provider_diagnostics;
         DROP TABLE IF EXISTS relation_types;
         DROP TABLE IF EXISTS artifacts;
         DROP TABLE IF EXISTS artifact_origins;
@@ -201,6 +215,8 @@ def _scan_file_mtimes(root: Path, config) -> dict[str, float]:
     files: dict[str, float] = {}
     _remember_files(files, [root / CONFIG_FILENAME])
     _remember_files(files, provider_graph_files(root, config))
+    _remember_files(files, provider_junit_files(root, config))
+    _remember_files(files, provider_jdm_files(root, config))
     for d in config.scan_dirs:
         p = root / d
         if not p.exists():
@@ -307,6 +323,8 @@ def do_import(root: Path, db: sqlite3.Connection, quiet: bool = False,
     graph_native_change_traces = t.scan_graph_native_change_traces(root, config)
     graph_native_artifact_traces = t.scan_graph_native_artifact_traces(root, config)
     provider_graph = load_provider_graph(provider_graph_files(root, config), root, config)
+    provider_graph.merge(load_junit_provider_graph(root, config))
+    provider_graph.merge(load_jdm_provider_graph(root, config))
     G = t.build_graph(registry, references, config, index_xrefs, code_refs, test_refs,
                       ui_refs,
                       graph_native_change_traces=graph_native_change_traces,
@@ -341,6 +359,7 @@ def _replace_graph(db, root, config, current_files, G, registry, provider_graph,
         DELETE FROM semantic_clusters;
         DELETE FROM edges;
         DELETE FROM test_runs;
+        DELETE FROM provider_diagnostics;
         DELETE FROM relation_types;
         DELETE FROM artifacts;
         DELETE FROM artifact_origins;
@@ -366,17 +385,23 @@ def _replace_graph(db, root, config, current_files, G, registry, provider_graph,
     for node_id, node in G.nodes(data=True):
         art = registry.get(node_id)
         db.execute(
-            "INSERT INTO artifacts (id, type, origin, title, source_file, line_number, defined, provider, test_level) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO artifacts (id, type, origin, title, source_file, line_number, defined, provider, test_level, example) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (node_id, node.get("type", "UNKNOWN"), node.get("origin", ""), node.get("title", ""),
              node.get("source_file", ""), art.line_number if art else node.get("line_number", 0),
-             int(node.get("defined", False)), node.get("provider", ""), node.get("test_level", ""))
+             int(node.get("defined", False)), node.get("provider", ""), node.get("test_level", ""),
+             node.get("example", ""))
         )
 
     db.executemany(
         "INSERT INTO test_runs (provider, test_id, run_id, \"commit\", status, finished_at, evidence) "
         "VALUES (:provider, :test_id, :run_id, :commit, :status, :finished_at, :evidence)",
         provider_graph.test_runs.values(),
+    )
+    db.executemany(
+        "INSERT INTO provider_diagnostics (provider, gate, rule, node_id, severity, message) "
+        "VALUES (:provider, :gate, :rule, :node_id, :severity, :message)",
+        provider_graph.diagnostics,
     )
 
     # Insert edges

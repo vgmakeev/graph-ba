@@ -15,6 +15,7 @@ from .graph_builder import add_trace_edge
 PROVIDER_SCHEMA = "graph-ba.provider.v1"
 TEST_LEVELS = {"unit", "headless", "ui", "other"}
 TEST_STATUSES = ("passed", "failed", "skipped", "error")
+DIAGNOSTIC_SEVERITIES = {"ERR", "WARN", "INFO"}
 
 
 class ProviderGraphError(ValueError):
@@ -26,6 +27,24 @@ class ProviderGraph:
     nodes: dict[str, dict] = field(default_factory=dict)
     edges: list[tuple[str, str, dict]] = field(default_factory=list)
     test_runs: dict[tuple[str, str, str], dict] = field(default_factory=dict)
+    diagnostics: list[dict] = field(default_factory=list)
+
+    def merge(self, other: "ProviderGraph") -> None:
+        """Merge another ProviderGraph without overwriting existing nodes or runs."""
+        for node_id, node in other.nodes.items():
+            self.nodes.setdefault(node_id, node)
+        existing = {
+            (src, dst, attrs.get("relation_type", ""))
+            for src, dst, attrs in self.edges
+        }
+        for src, dst, attrs in other.edges:
+            key = (src, dst, attrs.get("relation_type", ""))
+            if key not in existing:
+                existing.add(key)
+                self.edges.append((src, dst, attrs))
+        for rkey, run in other.test_runs.items():
+            self.test_runs.setdefault(rkey, run)
+        self.diagnostics.extend(other.diagnostics)
 
     def add_to(self, graph: nx.MultiDiGraph) -> None:
         for node_id, node in self.nodes.items():
@@ -89,6 +108,8 @@ def load_provider_graph(paths: list[Path], root: Path, config: ProjectConfig) ->
                 previous = graph.test_runs.setdefault(key, entry)
                 if previous != entry:
                     raise ValueError(f"conflicting results for test {key[1]!r} in run {key[2]!r}")
+            for diag in _records(document, "diagnostics"):
+                graph.diagnostics.append(_diagnostic(diag, provider))
         except (OSError, ValueError, OverflowError) as exc:
             raise ProviderGraphError(f"{relative}: {exc}") from exc
     return graph
@@ -139,7 +160,22 @@ def _node(record: dict, provider: str, relative: str, config: ProjectConfig) -> 
         "line_number": _line(record),
         "provider": provider,
         "test_level": level,
+        "example": _text(record, "example", default=""),
         "defined": True,
+    }
+
+
+def _diagnostic(record: dict, provider: str) -> dict:
+    severity = _text(record, "severity", default="ERR").upper()
+    if severity not in DIAGNOSTIC_SEVERITIES:
+        raise ValueError(f"invalid diagnostic severity {severity!r}")
+    return {
+        "provider": provider,
+        "gate": _text(record, "gate"),
+        "rule": _text(record, "rule"),
+        "node_id": _text(record, "node_id", default=""),
+        "severity": severity,
+        "message": _text(record, "message"),
     }
 
 

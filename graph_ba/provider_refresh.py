@@ -25,12 +25,9 @@ def provider_refresh_plan(
                 ProviderRefreshConfig(
                     name="graphba-observed",
                     command=["make", "graphba-observed"],
-                    inputs=[
-                        "mini-upsushi/admin/src",
-                        "mini-upsushi/mini_app",
-                        "mini-upsushi/tests",
-                    ],
+                    inputs=[],
                     outputs=["reports/graphba/observed"],
+                    always=True,
                 )
             ]
     return []
