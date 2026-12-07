@@ -16,6 +16,7 @@ from graph_ba.change_workflow import ChangeWorkflowError, ChangeWorkflowService
 from graph_ba.db import _load_nx, do_import
 from graph_ba.diff_review import diff_review
 from graph_ba.provider_graph import ProviderGraphError
+from graph_ba.provider_refresh import refresh_provider_inputs
 from graph_ba.review import run_validate
 
 from .artifact_state import _artifact_state_payload
@@ -38,6 +39,7 @@ from .rendering import (
     _render_graph_summary,
     _render_pack_markdown,
 )
+from .signoff import build_signoff_payload, format_meter, render_signoff_markdown
 
 
 # ── Schema ────────────────────────────────────────────────────────
@@ -45,14 +47,39 @@ from .rendering import (
 # ── CLI ───────────────────────────────────────────────────────────
 
 
+def _run_refresh_if_requested(root: Path, config, *, refresh: bool, force_refresh: bool = False) -> dict | None:
+    if not (refresh or force_refresh) or config is None:
+        return None
+    result = refresh_provider_inputs(root, config, force=force_refresh)
+    if not result["pass"]:
+        failed = [p for p in result["providers"] if p["status"] == "failed"]
+        details = "; ".join(
+            f"{p['name']} (rc={p.get('returncode')}): {p.get('stderr_tail') or p.get('stdout_tail') or 'missing outputs'}"
+            for p in failed
+        )
+        raise click.ClickException(f"Provider refresh failed: {details}")
+    return result
+
+
 @cli.command("import")
 @click.option(
     "--force", is_flag=True, help="Force full rebuild even if files are unchanged"
 )
+@click.option(
+    "--refresh", is_flag=True, help="Refresh stale [[providers.refresh]] outputs before importing"
+)
 @click.pass_context
-def cmd_import(ctx, force):
+def cmd_import(ctx, force, refresh):
     """Scan artifacts and populate the SQLite DB."""
-    root = Path(ctx.obj.get("root", "."))
+    from graph_ba.config import load_config
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    if refresh:
+        try:
+            config = load_config(root)
+        except FileNotFoundError as exc:
+            raise click.ClickException(str(exc)) from exc
+        _run_refresh_if_requested(root, config, refresh=True)
     with closing(_conn(ctx)) as db:
         try:
             do_import(root, db, force=force)
@@ -61,8 +88,15 @@ def cmd_import(ctx, force):
 
 
 @cli.command("init")
+@click.option(
+    "--preset",
+    type=click.Choice(["default", "ears-fmea"]),
+    default="default",
+    show_default=True,
+    help="Template preset: 'default' (REQ/FEAT) or 'ears-fmea' (EARS + FMEA + JUnit + signoff)",
+)
 @click.pass_context
-def cmd_init(ctx):
+def cmd_init(ctx, preset):
     """Create a template graph-ba.toml in the project root."""
     from graph_ba.config import CONFIG_FILENAME
 
@@ -70,6 +104,102 @@ def cmd_init(ctx):
     config_path = root / CONFIG_FILENAME
     if config_path.exists():
         print(f"Config already exists: {config_path}")
+        return
+
+    if preset == "ears-fmea":
+        template = """\
+# graph-ba.toml — OKF + EARS + FMEA + GoRules JDM + JUnit preset
+# Recommended file header (Open Knowledge Format v0.3):
+#   ---
+#   type: specification
+#   title: "..."
+#   description: "..."
+#   resource: "<module-or-domain>"
+#   tags: [ears, fmea]
+#   trust_tier: verified   # verified | draft | raw
+#   ---
+
+[scan]
+dirs = ["docs"]
+
+[types.R]
+label = "EARS Requirement"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9_-])(R-(?:[A-Z0-9]+-)?\\d{2,4})(?![A-Za-z0-9_-])'
+classify = 'R-(?:[A-Z0-9]+-)?\\d{2,4}'
+
+[types.FM]
+label = "FMEA Failure Mode / Risk"
+origin = "human"
+ref = '(?<![A-Za-z0-9_-])(FM-(?:[A-Z0-9]+-)?\\d{2,4})(?![A-Za-z0-9_-])'
+classify = 'FM-(?:[A-Z0-9]+-)?\\d{2,4}'
+
+[types.DT]
+label = "Decision Table"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9_-])(DT-(?:[A-Z0-9]+-)?\\d{2,4})(?![A-Za-z0-9_-])'
+classify = 'DT-(?:[A-Z0-9]+-)?\\d{2,4}'
+
+[types.OPT]
+label = "Extension / Option"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9_-])(OPT-(?:[A-Z0-9]+-)?\\d{2,4})(?![A-Za-z0-9_-])'
+classify = 'OPT-(?:[A-Z0-9]+-)?\\d{2,4}'
+
+[[definitions]]
+type = "R"
+file = "docs/**/*.md"
+mode = "heading"
+pattern = '^###\\s+(R-(?:[A-Z0-9]+-)?\\d{2,4})\\s*(?:[—–\\-:]\\s*)?(.*)'
+
+[[definitions]]
+type = "FM"
+file = "docs/**/*.md"
+mode = "heading"
+pattern = '^###\\s+(FM-(?:[A-Z0-9]+-)?\\d{2,4})\\s*(?:[—–\\-:]\\s*)?(.*)'
+
+[[definitions]]
+type = "DT"
+file = "docs/**/*.md"
+mode = "heading"
+pattern = '^###\\s+(DT-(?:[A-Z0-9]+-)?\\d{2,4})\\s*(?:[—–\\-:]\\s*)?(.*)'
+
+[[definitions]]
+type = "OPT"
+file = "docs/**/*.md"
+mode = "heading"
+pattern = '^###\\s+(OPT-(?:[A-Z0-9]+-)?\\d{2,4})\\s*(?:[—–\\-:]\\s*)?(.*)'
+
+[lint.ears]
+types = ["R"]
+severity = "ERR"
+
+[tests]
+dirs = ["tests"]
+extensions = ["py", "ts", "tsx", "js", "go"]
+
+[providers]
+# Optional observed framework/runtime projections (`graph-ba.provider.v1`)
+graph_files = ["reports/graphba/*.json"]
+# Native JUnit XML ingestion — turns test runs + docstrings into verified examples
+junit_files = ["reports/junit/*.xml"]
+# Optional GoRules JDM decision tables — traced as IMPLEMENTS + static dead-rule checks
+jdm_files = ["rules/**/*.json"]
+
+# Optional provider refresher triggered by `graph-ba check --refresh`
+# [[providers.refresh]]
+# name = "observed"
+# command = ["python", "scripts/export_observed.py"]
+# inputs = ["src", "tests"]
+# outputs = ["reports/graphba/observed.json"]
+
+[signoff]
+requirement_types = ["R", "DT", "OPT"]
+risk_types = ["FM"]
+"""
+        config_path.write_text(template, encoding="utf-8")
+        print(f"Created EARS+FMEA config: {config_path}")
+        print("Next: graph-ba check --signoff reports/signoff.md")
         return
 
     template = """\
@@ -1040,6 +1170,130 @@ _TODO_DEFAULT = re.compile(r"(?:TODO|TBD|FIXME|\?\?\?)", re.IGNORECASE)
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)")
 _GLOSSARY_ROW_RE = re.compile(r"^\|\s*\*\*(.+?)\*\*\s*\|\s*(.+?)\s*\|")
 _CODE_FENCE_RE = re.compile(r"^```")
+
+def _meter_should_fail(payload: dict, *, strict: bool) -> bool:
+    c = payload["counts"]
+    if c["provider_err"] > 0 or c["lint_err"] > 0 or c["failed"] > 0 or c.get("risks_failed", 0) > 0:
+        return True
+    if strict and (
+        c["missing"] > 0
+        or c["dangling"] > 0
+        or c.get("stale", 0) > 0
+        or c.get("risks_unmitigated", 0) > 0
+        or c.get("risks_unproved", 0) > 0
+    ):
+        return True
+    return False
+
+
+@cli.command("check")
+@click.option("--refresh", is_flag=True, help="Refresh stale [[providers.refresh]] outputs first")
+@click.option("--force-refresh", is_flag=True, help="Always run [[providers.refresh]] commands")
+@click.option("--types", "types_csv", default="", help="Comma-separated requirement types")
+@click.option("--commit", default=None, help="Filter test_runs to commit SHA (supports HEAD)")
+@click.option("--signoff", "signoff_path", type=click.Path(path_type=Path), default=None, help="Also write Markdown sign-off sheet to this path")
+@click.option("--verbose", is_flag=True, help="Show all warnings and all missing requirement IDs")
+@click.option("--strict", is_flag=True, help="Exit 1 on missing/stale proofs, dangling refs, or unproved FMEA risks")
+@local_json_option
+@click.pass_context
+def cmd_check(ctx, refresh, force_refresh, types_csv, commit, signoff_path, verbose, strict):
+    """One-command golden path: refresh providers -> import graph -> meter -> optional signoff."""
+    from graph_ba.config import load_config
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    try:
+        config = load_config(root)
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    refresh_info = _run_refresh_if_requested(root, config, refresh=refresh, force_refresh=force_refresh)
+    type_list = [t.strip() for t in types_csv.split(",") if t.strip()] or None
+    with closing(_conn(ctx)) as db:
+        try:
+            do_import(root, db, quiet=True, force=bool(refresh_info and refresh_info.get("refreshed")))
+        except ProviderGraphError as exc:
+            raise click.ClickException(str(exc)) from exc
+        payload = build_signoff_payload(db, root, config, types=type_list, commit=commit)
+    if refresh_info is not None:
+        payload["refresh"] = refresh_info
+
+    if signoff_path is not None:
+        signoff_path.parent.mkdir(parents=True, exist_ok=True)
+        signoff_path.write_text(render_signoff_markdown(payload), encoding="utf-8")
+
+    if not _json_out(ctx, payload):
+        print(format_meter(payload, verbose=verbose))
+        if signoff_path is not None:
+            print(f"signoff:   {signoff_path}")
+    if _meter_should_fail(payload, strict=strict):
+        ctx.exit(1)
+
+
+@cli.command("meter")
+@click.option("--types", "types_csv", default="", help="Comma-separated requirement types (default: all non-tech types)")
+@click.option("--commit", default=None, help="Filter test_runs to exact commit SHA (supports HEAD)")
+@click.option("--refresh", is_flag=True, help="Refresh stale providers and re-import before computing meter")
+@click.option("--verbose", is_flag=True, help="Show all warnings and all missing requirement IDs")
+@click.option("--strict", is_flag=True, help="Exit 1 if any lint/provider error, missing/stale proof, or unproved risk exists")
+@local_json_option
+@click.pass_context
+def cmd_meter(ctx, types_csv, commit, refresh, verbose, strict):
+    """Compact Freehand-style verification meter across lint, audit, providers, risks, and test proof."""
+    from graph_ba.config import load_config
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    try:
+        config = load_config(root)
+    except FileNotFoundError:
+        config = None
+    refresh_info = _run_refresh_if_requested(root, config, refresh=refresh)
+    type_list = [t.strip() for t in types_csv.split(",") if t.strip()] or None
+    with closing(_conn(ctx)) as db:
+        if refresh_info is not None:
+            do_import(root, db, quiet=True, force=bool(refresh_info.get("refreshed")))
+        else:
+            _require_graph(ctx, db)
+        payload = build_signoff_payload(db, root, config, types=type_list, commit=commit)
+    if not _json_out(ctx, payload):
+        print(format_meter(payload, verbose=verbose))
+    if _meter_should_fail(payload, strict=strict):
+        ctx.exit(1)
+
+
+@cli.command("signoff")
+@click.option("--types", "types_csv", default="", help="Comma-separated requirement types")
+@click.option("--commit", default=None, help="Filter test_runs to exact commit SHA (supports HEAD)")
+@click.option("--refresh", is_flag=True, help="Refresh stale providers and re-import before rendering sign-off")
+@click.option("--output", "output_path", type=click.Path(path_type=Path), default=None, help="Write Markdown report to file")
+@local_json_option
+@click.pass_context
+def cmd_signoff(ctx, types_csv, commit, refresh, output_path):
+    """Render a human-readable sign-off sheet with distinguishing examples from PASSED tests."""
+    from graph_ba.config import load_config
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    try:
+        config = load_config(root)
+    except FileNotFoundError:
+        config = None
+    refresh_info = _run_refresh_if_requested(root, config, refresh=refresh)
+    type_list = [t.strip() for t in types_csv.split(",") if t.strip()] or None
+    with closing(_conn(ctx)) as db:
+        if refresh_info is not None:
+            do_import(root, db, quiet=True, force=bool(refresh_info.get("refreshed")))
+        else:
+            _require_graph(ctx, db)
+        payload = build_signoff_payload(db, root, config, types=type_list, commit=commit)
+    if _json_out(ctx, payload):
+        return
+    md = render_signoff_markdown(payload)
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(md, encoding="utf-8")
+        print(f"Sign-off report written: {output_path}")
+    else:
+        print(md)
+
 
 # Register commands split out of this composition root after `cli` and the
 # shared change group have been fully defined.

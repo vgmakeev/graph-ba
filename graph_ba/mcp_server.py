@@ -17,6 +17,7 @@ from graph_ba.config import load_config
 from graph_ba.db import _fts_query, _load_nx, do_import, get_db, graph_is_stale
 from graph_ba.diff_review import diff_review
 from graph_ba.review import run_review
+from graph_ba.signoff import build_signoff_payload, format_meter, render_signoff_markdown
 from graph_ba.trace_query import trace_artifact
 
 try:
@@ -139,6 +140,7 @@ def ba_node(node_id: str, root: str = ".", db_path: Optional[str] = None) -> dic
         "source_file": row["source_file"],
         "line_number": row["line_number"],
         "defined": bool(row["defined"]),
+        "example": row["example"] if "example" in row.keys() else "",
         "clusters": [r["cluster_name"] for r in clusters],
         "outgoing": [dict(r) for r in outgoing],
         "incoming": [dict(r) for r in incoming],
@@ -431,6 +433,43 @@ def ba_change_add_link(
         return add_link(Path(root), change_id, source_id, relation, target_id)
     except ChangeAuthoringError as exc:
         return {"error": str(exc), "change": change_id}
+
+
+@mcp.tool()
+def ba_meter(
+    root: str = ".",
+    db_path: Optional[str] = None,
+    types: Optional[list[str]] = None,
+    commit: Optional[str] = None,
+    verbose: bool = False,
+) -> dict:
+    """Return compact verification meter + structured counts across lint, audit, providers, risks, and test proof."""
+    project_root, config, db = _open(root, db_path)
+    with closing(db):
+        payload = build_signoff_payload(
+            db, project_root, config, types=types, commit=commit
+        )
+    payload["meter"] = format_meter(payload, verbose=verbose)
+    return payload
+
+
+@mcp.tool()
+def ba_signoff(
+    root: str = ".",
+    db_path: Optional[str] = None,
+    types: Optional[list[str]] = None,
+    commit: Optional[str] = None,
+) -> dict:
+    """Return human-readable Markdown sign-off sheet with distinguishing examples and FMEA risks."""
+    project_root, config, db = _open(root, db_path)
+    with closing(db):
+        payload = build_signoff_payload(
+            db, project_root, config, types=types, commit=commit
+        )
+    return {
+        "counts": payload["counts"],
+        "markdown": render_signoff_markdown(payload),
+    }
 
 
 @mcp.tool()

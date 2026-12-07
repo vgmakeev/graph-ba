@@ -351,6 +351,113 @@ def _lint_code_coverage(db, config,
     return findings
 
 
+def _artifact_section_text(lines: list[str], line_no: int) -> str:
+    """Return heading + body text (or bullet/table line) for an artifact, skipping code fences."""
+    if not lines or not (1 <= line_no <= len(lines)):
+        return ""
+    idx = line_no - 1
+    first = lines[idx]
+    heading_match = _HEADING_RE.match(first)
+    if not heading_match:
+        # Table row or list item: include indented continuation lines for list items
+        collected = [first.strip()]
+        if re.match(r"^\s*[-*+]\s+", first):
+            for nxt in lines[idx + 1:]:
+                if not nxt.strip():
+                    break
+                if re.match(r"^\s{2,}\S", nxt):
+                    collected.append(nxt.strip())
+                else:
+                    break
+        return " ".join(collected)
+
+    start_level = len(heading_match.group(1))
+    collected = [first.strip()]
+    in_fence = False
+    for nxt in lines[idx + 1:]:
+        stripped = nxt.strip()
+        if _CODE_FENCE_RE.match(stripped):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        hm = _HEADING_RE.match(nxt)
+        if hm and len(hm.group(1)) <= start_level:
+            break
+        if stripped:
+            collected.append(stripped)
+    return " ".join(collected)
+
+
+def _has_keyword(text: str, keyword: str) -> bool:
+    escaped = re.escape(keyword)
+    return bool(re.search(rf"(?<!\w){escaped}(?!\w)", text))
+
+
+def _lint_ears(db, fcache: _FileCache, config,
+               node_id: Optional[str] = None) -> list:
+    """Check 6: validate EARS syntax, obligation verbs, and ban weasel words."""
+    findings = []
+    if not config or not config.lint or not config.lint.ears or not config.lint.ears.types:
+        return findings
+
+    ears = config.lint.ears
+    placeholders = ",".join("?" for _ in ears.types)
+    query = (
+        f"SELECT id, type, title, source_file, line_number FROM artifacts "
+        f"WHERE defined = 1 AND type IN ({placeholders})"
+    )
+    params: list = list(ears.types)
+    if node_id:
+        query += " AND id = ?"
+        params.append(node_id)
+
+    for row in db.execute(query, params).fetchall():
+        fname = row["source_file"]
+        line_no = row["line_number"] or 1
+        text = row["title"] or ""
+        full_path = _resolve_file(db, fname)
+        if full_path:
+            lines = fcache.get_lines(full_path)
+            section = _artifact_section_text(lines, line_no)
+            if section:
+                text = f"{section} {text}"
+
+        if not any(_has_keyword(text, kw) for kw in ears.keywords):
+            findings.append({
+                "severity": ears.severity, "category": "EARS_SYNTAX",
+                "artifact_id": row["id"], "file": fname, "line": line_no,
+                "message": "missing EARS pattern keyword (WHEN/WHILE/IF/WHERE/ALWAYS or RU equivalent)",
+            })
+        if _has_keyword(text, "ЕСЛИ") and not _has_keyword(text, "ТО"):
+            findings.append({
+                "severity": ears.severity, "category": "EARS_SYNTAX",
+                "artifact_id": row["id"], "file": fname, "line": line_no,
+                "message": "uses ЕСЛИ without matching ТО clause",
+            })
+        if _has_keyword(text, "IF") and not _has_keyword(text, "THEN"):
+            findings.append({
+                "severity": ears.severity, "category": "EARS_SYNTAX",
+                "artifact_id": row["id"], "file": fname, "line": line_no,
+                "message": "uses IF without matching THEN clause",
+            })
+        low = text.lower()
+        if ears.obligations and not any(ob.lower() in low for ob in ears.obligations):
+            findings.append({
+                "severity": ears.severity, "category": "EARS_OBLIGATION",
+                "artifact_id": row["id"], "file": fname, "line": line_no,
+                "message": "missing explicit obligation verb (shall/must/обязана/запрещено)",
+            })
+        for weasel in ears.weasel_words:
+            if re.search(rf"(?<!\w){re.escape(weasel.lower())}(?!\w)", low):
+                findings.append({
+                    "severity": "WARN", "category": "EARS_WEASEL",
+                    "artifact_id": row["id"], "file": fname, "line": line_no,
+                    "message": f"ambiguous weasel term '{weasel}'",
+                })
+    return findings
+
+
 def do_lint(db, root: Path, config, node_id: Optional[str] = None,
             quick: bool = False) -> list:
     """Run all lint checks and return a list of findings."""
@@ -374,6 +481,7 @@ def do_lint(db, root: Path, config, node_id: Optional[str] = None,
         findings.extend(_lint_stale(db, root, config, node_id))
 
     findings.extend(_lint_code_coverage(db, config, node_id))
+    findings.extend(_lint_ears(db, fcache, config, node_id))
     if config:
         findings.extend(
             canonical_ownership_findings(

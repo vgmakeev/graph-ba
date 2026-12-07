@@ -94,20 +94,24 @@ uv tool install git+https://github.com/vgmakeev/graph-ba
 ## Quick start
 
 ```bash
-graph-ba init          # create graph-ba.toml template
-# edit graph-ba.toml — define your artifact types and scan rules
-graph-ba import        # scan docs → build graph
-graph-ba lint          # content quality: TODOs, empty sections, terminology, staleness
-graph-ba audit         # structure quality: dangling refs, cycles, coverage gaps
-graph-ba diff F-01     # semantic/graph Git delta + scoped gaps, no CHG required
+graph-ba init --preset ears-fmea           # create OKF + EARS + FMEA + GoRules + JUnit config (or plain `graph-ba init`)
+graph-ba check --refresh --signoff reports/signoff.md   # refresh -> import -> meter -> signoff in one command
+graph-ba meter --verbose                   # compact verification meter (graph / lint / audit / providers / proof / risks)
+graph-ba signoff                           # human-readable sign-off sheet with distinguishing examples
+graph-ba diff F-01                         # semantic/graph Git delta + scoped gaps, no CHG required
 ```
+
+Documents work seamlessly as **Open Knowledge Format (OKF)** Markdown files (YAML frontmatter with `type`, `title`, `description`, `resource`, `tags`, `trust_tier`) containing multiple EARS rules (`R-*`) and FMEA risks (`FM-*`) per process/domain file.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `import` | Scan artifacts and build SQLite DB |
-| **`lint [ID]`** | Content lint: TODO markers, empty sections, terminology, staleness, code coverage |
+| `import [--refresh]` | Scan artifacts (and optional provider refreshers) into SQLite DB |
+| **`check [--refresh] [--strict] [--signoff PATH]`** | One-command golden path: refresh → import → meter → optional sign-off sheet |
+| **`meter [--commit HEAD] [--strict]`** | Compact verification meter (`graph / lint / audit / providers / proof / risks`) |
+| **`signoff [--output PATH]`** | Human-readable Markdown sign-off with distinguishing examples & FMEA risk table |
+| **`lint [ID]`** | Content lint: EARS syntax/weasel words, TODOs, empty sections, terminology, staleness |
 | **`audit`** | Structural audit: dangling refs, cycles, coverage gaps, bottlenecks |
 | **`validate <ID>`** | Deterministic per-artifact gate: PASS/FAIL verdict, exit 1 on FAIL |
 | `review <ID> --semantic` | Full text of all linked artifacts for deep validation |
@@ -151,10 +155,20 @@ write a JSON projection. Add its project-relative file or glob to the config.
 ```toml
 [providers]
 graph_files = ["reports/providers/*.json"]
+junit_files = ["reports/junit/*.xml"]   # native JUnit XML + test docstring/example ingestion
+jdm_files = ["rules/**/*.json"]         # native GoRules JDM decision tables + dead-rule checks
 
 [tests]
 dirs = ["tests"]
 marker = "@trace"
+
+[lint.ears]
+types = ["R"]          # enforce EARS keywords, obligation verbs, ban weasel words (RU + EN)
+severity = "ERR"
+
+[signoff]
+requirement_types = ["R", "DT", "OPT"]
+risk_types = ["FM"]    # FMEA risks tracked as risk -> mitigating reqs -> PASSED tests
 ```
 
 The optional test marker limits the legacy file scanner to IDs after
@@ -178,6 +192,7 @@ can instead identify each individual or parameterized case by its stable ID.
       "type": "TEST",
       "origin": "evidence",
       "test_level": "headless",
+      "example": "debiting 5 kg from 10 kg lot leaves 5 kg",
       "source_file": "tests/test_stock.py",
       "line_number": 42
     }
@@ -195,11 +210,21 @@ can instead identify each individual or parameterized case by its stable ID.
       "finished_at": "2026-01-02T08:00:00Z",
       "evidence": "reports/junit.xml"
     }
+  ],
+  "diagnostics": [
+    {
+      "gate": "ui-rjsf",
+      "rule": "orphan-field",
+      "node_id": "action:reserve",
+      "severity": "ERR",
+      "message": "UI field 'extra_flag' is not in Action input schema"
+    }
   ]
 }
 ```
 
-- `schema` and `provider` are required. Each of the three arrays is optional.
+- `schema` and `provider` are required. `nodes`, `edges`, `test_runs`, and
+  `diagnostics` are optional (`TEST.example` surfaces in `graph-ba signoff`).
   Declare a node in one owning source. An edge or run can use an ID defined
   in another export or locally. Undefined edge endpoints appear as dangling
   references. Runs must refer to a defined `TEST` node.

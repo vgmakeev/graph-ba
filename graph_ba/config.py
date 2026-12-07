@@ -298,6 +298,33 @@ class GraphNativeConfig:
 
 
 @dataclass
+class EarsLintConfig:
+    """Optional EARS (Easy Approach to Requirements Syntax) lint rules."""
+    types: List[str] = field(default_factory=list)
+    keywords: List[str] = field(default_factory=lambda: [
+        "ВСЕГДА", "КОГДА", "ПОКА", "ЕСЛИ", "ГДЕ",
+        "ALWAYS", "WHEN", "WHILE", "IF", "WHERE",
+    ])
+    obligations: List[str] = field(default_factory=lambda: [
+        "обязана", "запрещ", "составляет", "проверяются", "вправе",
+        "shall", "must",
+    ])
+    weasel_words: List[str] = field(default_factory=lambda: [
+        "быстро", "удобно", "как правило", "желательно", "обычно",
+        "по возможности", "примерно",
+        "fast", "user-friendly", "usually", "preferably", "approximately",
+    ])
+    severity: str = "ERR"
+
+
+@dataclass
+class SignoffConfig:
+    """Configuration for `graph-ba meter`, `graph-ba signoff`, and `graph-ba check`."""
+    requirement_types: List[str] = field(default_factory=list)
+    risk_types: List[str] = field(default_factory=list)
+
+
+@dataclass
 class LintConfig:
     """Configuration for the lint command."""
     glossary_file: Optional[str] = None
@@ -307,6 +334,7 @@ class LintConfig:
     todo_patterns: List[str] = field(default_factory=lambda: [
         "TODO", "TBD", "FIXME", "???",
     ])
+    ears: Optional[EarsLintConfig] = None
 
 
 @dataclass
@@ -335,6 +363,8 @@ class ProjectConfig:
     # Optional commands that materialize ignored/generated provider projections
     provider_refresh: List[ProviderRefreshConfig] = field(default_factory=list)
     provider_graph_files: List[str] = field(default_factory=list)
+    provider_junit_files: List[str] = field(default_factory=list)
+    provider_jdm_files: List[str] = field(default_factory=list)
     # Test traceability
     tests: Optional[TestsConfig] = None
     # UI traceability
@@ -343,6 +373,8 @@ class ProjectConfig:
     graph_native: Optional[GraphNativeConfig] = None
     # Lint
     lint: Optional[LintConfig] = None
+    # Signoff / verification meter
+    signoff: Optional[SignoffConfig] = None
 
 
 def load_config(root: Path) -> ProjectConfig:
@@ -491,6 +523,20 @@ def load_config(root: Path) -> ProjectConfig:
         for pattern in graph_files
     ):
         raise ValueError("providers.graph_files must contain root-relative glob patterns")
+    junit_files = providers_data.get("junit_files", [])
+    if not isinstance(junit_files, list) or any(
+        not isinstance(pattern, str) or not pattern.strip()
+        or Path(pattern).is_absolute() or ".." in Path(pattern).parts
+        for pattern in junit_files
+    ):
+        raise ValueError("providers.junit_files must contain root-relative glob patterns")
+    jdm_files = providers_data.get("jdm_files", [])
+    if not isinstance(jdm_files, list) or any(
+        not isinstance(pattern, str) or not pattern.strip()
+        or Path(pattern).is_absolute() or ".." in Path(pattern).parts
+        for pattern in jdm_files
+    ):
+        raise ValueError("providers.jdm_files must contain root-relative glob patterns")
     codegraph_config = None
     if "codegraph" in providers_data:
         codegraph_data = providers_data.get("codegraph") or {}
@@ -577,12 +623,33 @@ def load_config(root: Path) -> ProjectConfig:
     lint_data = data.get("lint")
     lint_config = None
     if lint_data:
+        ears_data = lint_data.get("ears")
+        ears_config = None
+        if isinstance(ears_data, dict):
+            defaults = EarsLintConfig()
+            ears_config = EarsLintConfig(
+                types=ears_data.get("types", []),
+                keywords=ears_data.get("keywords", defaults.keywords),
+                obligations=ears_data.get("obligations", defaults.obligations),
+                weasel_words=ears_data.get("weasel_words", defaults.weasel_words),
+                severity=ears_data.get("severity", defaults.severity),
+            )
         lint_config = LintConfig(
             glossary_file=lint_data.get("glossary_file"),
             meetings_dir=lint_data.get("meetings_dir", "00_Inputs/meetings_refined"),
             stale_threshold_days=lint_data.get("stale_threshold_days", 30),
             terminology_ignore_types=lint_data.get("terminology_ignore_types", []),
             todo_patterns=lint_data.get("todo_patterns", LintConfig().todo_patterns),
+            ears=ears_config,
+        )
+
+    # ── Signoff config ──
+    signoff_data = data.get("signoff")
+    signoff_config = None
+    if isinstance(signoff_data, dict):
+        signoff_config = SignoffConfig(
+            requirement_types=list(signoff_data.get("requirement_types", [])),
+            risk_types=list(signoff_data.get("risk_types", [])),
         )
 
     return ProjectConfig(
@@ -605,10 +672,13 @@ def load_config(root: Path) -> ProjectConfig:
         codegraph=codegraph_config,
         provider_refresh=refresh_config,
         provider_graph_files=graph_files,
+        provider_junit_files=junit_files,
+        provider_jdm_files=jdm_files,
         tests=tests_config,
         ui=ui_config,
         graph_native=graph_native_config,
         lint=lint_config,
+        signoff=signoff_config,
     )
 
 
