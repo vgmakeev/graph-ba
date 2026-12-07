@@ -9,6 +9,7 @@ from typing import Any
 
 from .config import ProjectConfig
 from .lint import do_lint
+from .test_quality import audit_test_proof_quality
 
 DEFAULT_NON_REQ_TYPES = frozenset(
     {
@@ -133,7 +134,9 @@ def _linked_examples(
     artifact_id: str,
     latest_runs: dict[str, dict[str, Any]],
     head_sha: str,
+    hollow_test_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
+    hollow_set = hollow_test_ids or set()
     test_rows = db.execute(
         "SELECT DISTINCT a.id, a.title, a.example, a.test_level, a.source_file, a.line_number "
         "FROM edges e "
@@ -145,7 +148,9 @@ def _linked_examples(
     examples: list[dict[str, Any]] = []
     for tr in test_rows:
         run = latest_runs.get(tr["id"])
-        status = run["status"] if run else "not_run"
+        is_hollow = tr["id"] in hollow_set
+        raw_status = run["status"] if run else "not_run"
+        status = "hollow" if is_hollow else raw_status
         run_commit = run["commit_sha"] if run else ""
         stale = bool(
             run
@@ -161,6 +166,7 @@ def _linked_examples(
                 "source_file": tr["source_file"],
                 "line_number": tr["line_number"],
                 "status": status,
+                "hollow": is_hollow,
                 "commit": run_commit,
                 "stale": stale,
                 "evidence": run["evidence"] if run else "",
@@ -175,7 +181,7 @@ def _linked_examples(
         for ex in examples
         if not (ex["line_number"] == 0 and ex["status"] == "not_run" and ex["source_file"] in detailed_files)
     ]
-    status_rank = {"failed": 4, "error": 4, "passed": 3, "skipped": 2, "not_run": 1}
+    status_rank = {"hollow": 5, "failed": 4, "error": 4, "passed": 3, "skipped": 2, "not_run": 1}
     by_loc: dict[tuple[str, int], dict[str, Any]] = {}
     ordered: list[dict[str, Any]] = []
     for ex in filtered:
@@ -200,6 +206,7 @@ def _build_risks(
     req_verdicts: dict[str, str],
     latest_runs: dict[str, dict[str, Any]],
     head_sha: str,
+    hollow_test_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     if not risk_types:
         return []
@@ -226,9 +233,9 @@ def _build_risks(
                 seen.add(other)
                 mitigated_by.append(other)
         mitigated_by.sort()
-        direct_examples = _linked_examples(db, fid, latest_runs, head_sha)
+        direct_examples = _linked_examples(db, fid, latest_runs, head_sha, hollow_test_ids)
         direct_passed = any(ex["status"] == "passed" for ex in direct_examples)
-        direct_failed = any(ex["status"] in ("failed", "error") for ex in direct_examples)
+        direct_failed = any(ex["status"] in ("failed", "error", "hollow") for ex in direct_examples)
 
         mitigation_verdicts = [req_verdicts[mid] for mid in mitigated_by]
         if direct_failed or any(v == "failed" for v in mitigation_verdicts):
@@ -284,12 +291,23 @@ def build_signoff_payload(
     else:
         rows = []
 
+    req_texts = {r["id"]: (r["title"] or "") for r in rows}
+    test_quality_findings, hollow_test_ids = audit_test_proof_quality(
+        db, root, req_texts=req_texts
+    )
+    if test_quality_findings:
+        lint_findings = [*lint_findings, *test_quality_findings]
+        sev_order = {"ERR": 0, "WARN": 1, "INFO": 2}
+        lint_findings.sort(
+            key=lambda f: (sev_order.get(f["severity"], 9), f["category"], f["artifact_id"])
+        )
+
     for row in rows:
         rid = row["id"]
-        examples = _linked_examples(db, rid, latest_runs, head_sha)
+        examples = _linked_examples(db, rid, latest_runs, head_sha, hollow_test_ids)
         implementations = _linked_implementations(db, rid)
         has_passed = any(ex["status"] == "passed" for ex in examples)
-        has_failed = any(ex["status"] in ("failed", "error") for ex in examples)
+        has_failed = any(ex["status"] in ("failed", "error", "hollow") for ex in examples)
         has_stale = any(ex["status"] == "passed" and ex["stale"] for ex in examples)
         verdict = "failed" if has_failed else ("passed" if has_passed else "missing")
         reqs.append(
@@ -308,7 +326,7 @@ def build_signoff_payload(
         )
 
     req_verdicts = {r["id"]: r["verdict"] for r in reqs}
-    risks = _build_risks(db, risk_types, req_verdicts, latest_runs, head_sha)
+    risks = _build_risks(db, risk_types, req_verdicts, latest_runs, head_sha, hollow_test_ids)
 
     n_impl = int(
         db.execute(

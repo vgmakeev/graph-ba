@@ -89,7 +89,47 @@ def _csv_filter(value: str | None) -> set[str]:
     return {item.strip() for item in value.split(",") if item.strip()}
 
 
-@click.group()
+CORE_COMMANDS = (
+    "init",
+    "check",
+    "meter",
+    "signoff",
+    "lint",
+    "trace",
+    "diff",
+    "search",
+)
+
+
+class _FocusedGroup(click.Group):
+    """Show the 8 golden-path commands in `--help`; keep advanced/legacy commands callable."""
+
+    def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        core_rows: list[tuple[str, str]] = []
+        extra_names: list[str] = []
+        for name in CORE_COMMANDS:
+            cmd = self.get_command(ctx, name)
+            if cmd is not None and not cmd.hidden:
+                core_rows.append((name, cmd.get_short_help_str(limit=formatter.width)))
+        for name in self.list_commands(ctx):
+            if name in CORE_COMMANDS:
+                continue
+            cmd = self.get_command(ctx, name)
+            if cmd is not None and not cmd.hidden:
+                extra_names.append(name)
+
+        if core_rows:
+            with formatter.section("Core Commands"):
+                formatter.write_dl(core_rows)
+        if extra_names:
+            with formatter.section("Advanced & Legacy"):
+                formatter.write_text(
+                    f"Also available: {', '.join(extra_names)}. "
+                    "Run `graph-ba commands` for full descriptions."
+                )
+
+
+@click.group(cls=_FocusedGroup)
 @click.version_option(__version__, prog_name="graph-ba")
 @click.option(
     "--db",
@@ -111,12 +151,32 @@ def _csv_filter(value: str | None) -> set[str]:
 )
 @click.pass_context
 def cli(ctx, db, root, json_output, no_auto_import):
-    """graph-ba — query the artifact traceability graph."""
+    """graph-ba — 3-graph semantic compiler & verification meter (OKF/EARS/FMEA + providers + JUnit)."""
     ctx.ensure_object(dict)
     ctx.obj["db_path"] = db
     ctx.obj["root"] = str(Path(root).resolve())
     ctx.obj["json"] = json_output
     ctx.obj["no_auto_import"] = no_auto_import
+
+
+@cli.command("commands", hidden=True)
+@click.pass_context
+def cmd_commands(ctx):
+    """List all core, advanced, and legacy commands."""
+    parent = ctx.parent
+    assert parent is not None
+    print("Core Commands (recommended golden path):")
+    for name in CORE_COMMANDS:
+        cmd = cli.get_command(parent, name)
+        if cmd is not None:
+            print(f"  {name:<16} {cmd.get_short_help_str(limit=90)}")
+    print("\nAdvanced & Legacy Commands (kept for backwards compatibility):")
+    for name in sorted(cli.list_commands(parent)):
+        if name in CORE_COMMANDS or name == "commands":
+            continue
+        cmd = cli.get_command(parent, name)
+        if cmd is not None:
+            print(f"  {name:<16} {cmd.get_short_help_str(limit=90)}")
 
 
 def _conn(ctx) -> sqlite3.Connection:
@@ -610,7 +670,7 @@ def matrix(ctx, source_type, target_type, relation_filter, out_path):
 @cli.group("change")
 @click.pass_context
 def change_group(ctx):
-    """Manage graph-native change requests."""
+    """[Legacy] Manifest-based change requests (prefer `graph-ba diff` + `graph-ba check` + Git PR)."""
 
 
 @change_group.command("create")

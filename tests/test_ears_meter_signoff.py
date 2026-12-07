@@ -255,7 +255,8 @@ def test_scrap_isolated():
 
     Пример: 100 годных + 5 брака -> 5 шт попадают в отдельную партию Restricted.
     """
-    assert True
+    lot = {"good": 100, "scrap": 5, "scrap_status": "Restricted"}
+    assert lot["scrap_status"] == "Restricted"
 ''',
         encoding="utf-8",
     )
@@ -405,5 +406,181 @@ def test_stale_commit_detection_and_head_resolution(tmp_path: Path) -> None:
     # `--commit HEAD` resolves to real git HEAD, so the old run no longer counts as current proof
     res_head = runner.invoke(cli, ["--root", str(proj), "meter", "--commit", "HEAD"])
     assert "proof:     0/2 passed (0.0%)" in res_head.output
+
+
+def test_ste100_russian_lint_and_comma_glossary(tmp_path: Path) -> None:
+    """`[lint.ste]` catches passive voice, канцелярит, overlong sentences, and comma-separated glossary synonyms."""
+    runner = CliRunner()
+    assert runner.invoke(cli, ["--root", str(tmp_path), "init", "--preset", "ears-fmea"]).exit_code == 0
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "glossary.md").write_text(
+        "# Glossary\n\n"
+        "| Канонический термин | Запрещённые синонимы |\n"
+        "|---|---|\n"
+        "| **Партия** | лот, батч |\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "docs" / "rules.md").write_text(
+        "# Rules\n\n"
+        "### R-01 Короткое активное правило\n"
+        "КОГДА оператор фиксирует брак, система обязана перевести партию в статус Restricted.\n\n"
+        "### R-02 Нарушение STE100\n"
+        "ВСЕГДА в рамках смены данный лот должна быть заблокирована и система обязана проверять каждое условие очень подробно с большим количеством лишних слов чтобы гарантированно превысить лимит тридцати пяти слов в одном слишком длинном и сложном предложении для технолога и оператора цеха.\n",
+        encoding="utf-8",
+    )
+
+    res = runner.invoke(cli, ["--root", str(tmp_path), "check", "--json"])
+    assert res.exit_code == 0, res.output  # STE warnings don't fail non-strict check
+    data = json.loads(res.output)
+    findings = data["lint_findings"]
+    by_id = {(f["artifact_id"], f["category"]) for f in findings}
+    assert ("R-01", "STE_LENGTH") not in by_id
+    assert ("R-01", "STE_PASSIVE") not in by_id
+    assert ("R-01", "STE_PHRASE") not in by_id
+    assert ("R-02", "STE_LENGTH") in by_id
+    assert ("R-02", "STE_PASSIVE") in by_id
+    assert ("R-02", "STE_PHRASE") in by_id
+    assert ("R-02", "TERMINOLOGY") in by_id
+
+
+def test_okf_frontmatter_and_trust_tier_lint(tmp_path: Path) -> None:
+    """`[lint.okf]` validates OKF v0.3 YAML frontmatter (`type`, recommended fields, `trust_tier`)."""
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "graph-ba.toml").write_text(
+        """
+[scan]
+dirs = ["docs"]
+
+[types.R]
+label = "Req"
+origin = "canonical"
+ref = '(?<![A-Za-z])(R-\\d{2})(?!\\d)'
+classify = 'R-\\d{2}'
+
+[[definitions]]
+type = "R"
+file = "docs/*.md"
+mode = "heading"
+pattern = '^###\\s+(R-\\d{2})\\s+(.*)'
+
+[lint.okf]
+enabled = true
+severity = "ERR"
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "docs" / "good.md").write_text(
+        "---\n"
+        "type: specification\n"
+        "title: Good spec\n"
+        "description: Valid OKF file\n"
+        "trust_tier: verified\n"
+        "---\n\n"
+        "### R-01 Valid\nALWAYS system shall work.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "docs" / "missing_fm.md").write_text(
+        "### R-02 No frontmatter\nALWAYS system shall work.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "docs" / "bad_tier.md").write_text(
+        "---\n"
+        "title: Missing type and bad tier\n"
+        "description: Broken OKF\n"
+        "trust_tier: rumor\n"
+        "---\n\n"
+        "### R-03 Bad tier\nALWAYS system shall work.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(cli, ["--root", str(tmp_path), "check", "--json"])
+    assert res.exit_code == 1
+    data = json.loads(res.output)
+    okf_errs = [f for f in data["lint_findings"] if f["category"].startswith("OKF_")]
+    files_with_errs = {f["file"] for f in okf_errs}
+    assert "docs/good.md" not in files_with_errs
+    assert "docs/missing_fm.md" in files_with_errs
+    assert "docs/bad_tier.md" in files_with_errs
+    assert any(f["category"] == "OKF_TRUST_TIER" and "rumor" in f["message"] for f in okf_errs)
+
+
+def test_hollow_assert_true_test_cannot_verify_requirement(tmp_path: Path) -> None:
+    """`assert True` / 0-assertion tests are rejected as TEST_HOLLOW and cannot verify a requirement."""
+    runner = CliRunner()
+    assert runner.invoke(cli, ["--root", str(tmp_path), "init", "--preset", "ears-fmea"]).exit_code == 0
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "reports" / "junit").mkdir(parents=True)
+    (tmp_path / "docs" / "rules.md").write_text(
+        "---\n"
+        "type: specification\n"
+        "title: Rules\n"
+        "description: Rules\n"
+        "trust_tier: verified\n"
+        "---\n\n"
+        "### R-01 Запрет правки факта\n"
+        "ВСЕГДА система обязана запрещать правку факта смены.\n\n"
+        "### R-02 Запрет старта без форм\n"
+        "ЕСЛИ форм нет, ТО система обязана отказать в старте.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "test_rules.py").write_text(
+        '''import pytest
+
+@pytest.mark.req("R-01")
+def test_fake_hollow():
+    """Пример: фейковый тест."""
+    assert True
+
+@pytest.mark.req("R-02")
+def test_positive_only():
+    """Пример: позитивный чек без отказа."""
+    val = 2 + 2
+    assert val == 4
+''',
+        encoding="utf-8",
+    )
+    (tmp_path / "reports" / "junit" / "res.xml").write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="pytest" tests="2" timestamp="2026-12-08T00:00:00Z">
+  <testcase classname="tests.test_rules" name="test_fake_hollow" time="0.01"/>
+  <testcase classname="tests.test_rules" name="test_positive_only" time="0.01"/>
+</testsuite>
+""",
+        encoding="utf-8",
+    )
+
+    signoff_md = tmp_path / "reports" / "signoff.md"
+    res = runner.invoke(cli, ["--root", str(tmp_path), "check", "--signoff", str(signoff_md)])
+    assert res.exit_code == 1
+    assert "TEST_HOLLOW" in res.output
+    assert "1/2 passed" in res.output
+    assert "1 failed" in res.output
+
+    # JSON output also reports TEST_WEAK_PROOF warning for refusal R-02 lacking negative signal
+    res_json = runner.invoke(cli, ["--root", str(tmp_path), "meter", "--json"])
+    data = json.loads(res_json.output)
+    cats = {(f["artifact_id"], f["category"]) for f in data["lint_findings"]}
+    assert ("R-02", "TEST_WEAK_PROOF") in cats
+    assert "HOLLOW" in signoff_md.read_text(encoding="utf-8")
+
+
+def test_focused_cli_help_shows_8_core_commands() -> None:
+    runner = CliRunner()
+    res = runner.invoke(cli, ["--help"])
+    assert res.exit_code == 0
+    assert "Core Commands:" in res.output
+    assert "Advanced & Legacy:" in res.output
+    for cmd in ("init", "check", "meter", "signoff", "lint", "trace", "diff", "search"):
+        assert cmd in res.output
+    res_all = runner.invoke(cli, ["commands"])
+    assert res_all.exit_code == 0
+    assert "[Legacy]" in res_all.output
+
+
+
 
 
