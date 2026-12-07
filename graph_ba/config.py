@@ -325,6 +325,32 @@ class SignoffConfig:
 
 
 @dataclass
+class SteLintConfig:
+    """Optional ASD-STE100-inspired controlled-language lint (RU + EN)."""
+    types: List[str] = field(default_factory=list)
+    max_sentence_words: int = 35
+    ban_passive: bool = True
+    banned_phrases: List[str] = field(default_factory=lambda: [
+        "в рамках", "в части", "осуществлять", "осуществляется",
+        "производить", "производится", "данный", "данная", "данное",
+        "вышеуказанный", "соответствующий",
+        "in order to", "with respect to", "utilize",
+    ])
+    severity: str = "WARN"
+
+
+@dataclass
+class OkfLintConfig:
+    """Optional Open Knowledge Format (OKF v0.3) frontmatter & trust_tier lint."""
+    enabled: bool = True
+    required_fields: List[str] = field(default_factory=lambda: ["type"])
+    recommended_fields: List[str] = field(default_factory=lambda: ["title", "description", "trust_tier"])
+    allowed_trust_tiers: List[str] = field(default_factory=lambda: ["verified", "draft", "raw"])
+    forbid_verified_linking_raw: bool = True
+    severity: str = "ERR"
+
+
+@dataclass
 class LintConfig:
     """Configuration for the lint command."""
     glossary_file: Optional[str] = None
@@ -335,6 +361,8 @@ class LintConfig:
         "TODO", "TBD", "FIXME", "???",
     ])
     ears: Optional[EarsLintConfig] = None
+    ste: Optional[SteLintConfig] = None
+    okf: Optional[OkfLintConfig] = None
 
 
 @dataclass
@@ -634,6 +662,31 @@ def load_config(root: Path) -> ProjectConfig:
                 weasel_words=ears_data.get("weasel_words", defaults.weasel_words),
                 severity=ears_data.get("severity", defaults.severity),
             )
+        ste_data = lint_data.get("ste")
+        ste_config = None
+        if isinstance(ste_data, dict):
+            ste_defaults = SteLintConfig()
+            ste_config = SteLintConfig(
+                types=ste_data.get("types", []),
+                max_sentence_words=int(ste_data.get("max_sentence_words", ste_defaults.max_sentence_words)),
+                ban_passive=bool(ste_data.get("ban_passive", ste_defaults.ban_passive)),
+                banned_phrases=ste_data.get("banned_phrases", ste_defaults.banned_phrases),
+                severity=ste_data.get("severity", ste_defaults.severity),
+            )
+        okf_data = lint_data.get("okf")
+        okf_config = None
+        if isinstance(okf_data, dict):
+            okf_defaults = OkfLintConfig()
+            okf_config = OkfLintConfig(
+                enabled=bool(okf_data.get("enabled", True)),
+                required_fields=list(okf_data.get("required_fields", okf_defaults.required_fields)),
+                recommended_fields=list(okf_data.get("recommended_fields", okf_defaults.recommended_fields)),
+                allowed_trust_tiers=list(okf_data.get("allowed_trust_tiers", okf_defaults.allowed_trust_tiers)),
+                forbid_verified_linking_raw=bool(
+                    okf_data.get("forbid_verified_linking_raw", okf_defaults.forbid_verified_linking_raw)
+                ),
+                severity=str(okf_data.get("severity", okf_defaults.severity)),
+            )
         lint_config = LintConfig(
             glossary_file=lint_data.get("glossary_file"),
             meetings_dir=lint_data.get("meetings_dir", "00_Inputs/meetings_refined"),
@@ -641,6 +694,8 @@ def load_config(root: Path) -> ProjectConfig:
             terminology_ignore_types=lint_data.get("terminology_ignore_types", []),
             todo_patterns=lint_data.get("todo_patterns", LintConfig().todo_patterns),
             ears=ears_config,
+            ste=ste_config,
+            okf=okf_config,
         )
 
     # ── Signoff config ──

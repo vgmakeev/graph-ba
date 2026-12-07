@@ -103,36 +103,20 @@ graph-ba diff F-01                         # semantic/graph Git delta + scoped g
 
 Documents work seamlessly as **Open Knowledge Format (OKF)** Markdown files (YAML frontmatter with `type`, `title`, `description`, `resource`, `tags`, `trust_tier`) containing multiple EARS rules (`R-*`) and FMEA risks (`FM-*`) per process/domain file.
 
-## Commands
+## Core Commands (Golden Path)
 
 | Command | What it does |
 |---|---|
-| `import [--refresh]` | Scan artifacts (and optional provider refreshers) into SQLite DB |
+| `init [--preset ears-fmea]` | Create `graph-ba.toml` (with OKF, EARS, STE100, FMEA, GoRules JDM & JUnit defaults) |
 | **`check [--refresh] [--strict] [--signoff PATH]`** | One-command golden path: refresh → import → meter → optional sign-off sheet |
 | **`meter [--commit HEAD] [--strict]`** | Compact verification meter (`graph / lint / audit / providers / proof / risks`) |
 | **`signoff [--output PATH]`** | Human-readable Markdown sign-off with distinguishing examples & FMEA risk table |
-| **`lint [ID]`** | Content lint: EARS syntax/weasel words, TODOs, empty sections, terminology, staleness |
-| **`audit`** | Structural audit: dangling refs, cycles, coverage gaps, bottlenecks |
-| **`validate <ID>`** | Deterministic per-artifact gate: PASS/FAIL verdict, exit 1 on FAIL |
-| `review <ID> --semantic` | Full text of all linked artifacts for deep validation |
-| `search <query>` | FTS5 full-text search |
-| `node <ID>` | Node details + neighbors |
-| `path <from> <to>` | Shortest path between artifacts |
-| `trace <ID>` | Bounded typed trace with edge sources and per-test results |
-| `impact <ID>` | Cascade analysis |
-| `coverage` | Cross-layer coverage matrix |
-| `matrix` | Sparse JSON matrix of typed artifact relationships |
-| `artifact-state` | Fingerprints + computed implemented/verified/changing/stale state |
-| **`diff [ID] [--base-ref REF]`** | Manifest-free Git review: canonical/graph delta, impact and scoped gaps before/after |
-| `change init/discover/diff/context/compile/check/approve/status` | Git-native semantic change workflow |
-| `gate <ID>` | Explore/dev/review/release readiness gate |
-| `evidence-plan <ID>` | Classify scoped AC and explain required test/evidence kinds |
-| `graph <ID>` | Agent-facing JSON graph slice with nodes, typed edges, content excerpts and findings |
-| `pack <ID>` | Agent pack for a change, screen family, screen or artifact |
-| `code-refs` | Code → artifact links (`@trace` comments) |
-| `sql <query>` | Raw SQL |
+| **`lint [ID]`** | Content & proof lint: OKF frontmatter, EARS, STE100, glossary, hollow-test detection |
+| `trace <ID>` | Bounded typed trace (`UI` ↔ `ACTION` ↔ `RESOURCE` ↔ `TEST` ↔ `R-*`) |
+| **`diff [ID] [--base-ref REF]`** | Manifest-free Git semantic delta & impact (replaces legacy `change` manifests) |
+| `search <query>` | FTS5 full-text search across the graph |
 
-All commands: `--json` for machine output, `--root`/`--db` for paths.
+All commands support `--json`, `--root`, and `--db`. Advanced & legacy commands (`import`, `audit`, `impact`, `node`, `path`, `coverage`, `sql`, `validate`, `review`, `matrix`, `change *`, etc.) remain callable directly — run `graph-ba commands` for the full list.
 
 ### trace and provider exports
 

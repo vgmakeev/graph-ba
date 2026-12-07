@@ -170,9 +170,23 @@ file = "docs/**/*.md"
 mode = "heading"
 pattern = '^###\\s+(OPT-(?:[A-Z0-9]+-)?\\d{2,4})\\s*(?:[—–\\-:]\\s*)?(.*)'
 
+[lint]
+glossary_file = "docs/glossary.md"
+
 [lint.ears]
 types = ["R"]
 severity = "ERR"
+
+[lint.ste]
+# ASD-STE100-inspired controlled-language style (RU + EN): short active sentences, no канцелярит
+types = ["R", "OPT"]
+max_sentence_words = 35
+severity = "WARN"
+
+[lint.okf]
+# Open Knowledge Format v0.3 frontmatter (`type`, `title`, `description`, `trust_tier`)
+enabled = true
+severity = "WARN"
 
 [tests]
 dirs = ["tests"]

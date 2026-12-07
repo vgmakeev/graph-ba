@@ -147,13 +147,17 @@ def _parse_glossary(glossary_path: str) -> List[Tuple[str, str]]:
         m = _GLOSSARY_ROW_RE.match(line)
         if m:
             ru = m.group(1).strip()
-            en = m.group(2).strip()
-            # Skip short all-caps abbreviations (KDS, ETA, etc.) —
-            # they are typically used as-is in Russian text
-            if en.isupper() and len(en) <= 6:
+            raw_aliases = m.group(2).strip()
+            if '|' in raw_aliases:
                 continue
-            if en and en != ru and '|' not in en:
-                pairs.append((ru, en))
+            for alias in raw_aliases.split(","):
+                en = alias.strip().strip("`")
+                # Skip short all-caps abbreviations (KDS, ETA, etc.) —
+                # they are typically used as-is in Russian text
+                if not en or (en.isupper() and len(en) <= 6):
+                    continue
+                if en != ru:
+                    pairs.append((ru, en))
     return pairs
 
 
@@ -458,6 +462,211 @@ def _lint_ears(db, fcache: _FileCache, config,
     return findings
 
 
+_STE_PASSIVE_PATTERNS = (
+    re.compile(r"(?<!\w)должн[аоы]\s+быть\s+\S+", re.IGNORECASE),
+    re.compile(r"(?<!\w)(?:should|must|shall)\s+be\s+\w+ed\b", re.IGNORECASE),
+)
+_MD_DECOR_RE = re.compile(r"`[^`]*`|\*\*\[[^\]]+\]\*\*|\*\([^)]*\)\*|[#*>`_[\]()]")
+
+
+def _clean_ste_sentences(text: str) -> list[str]:
+    cleaned = _MD_DECOR_RE.sub(" ", text)
+    parts = re.split(r"[.!?;]+", cleaned)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _lint_ste(db, fcache: _FileCache, config,
+              node_id: Optional[str] = None) -> list:
+    """Check 7: ASD-STE100-inspired controlled-language checks (RU + EN)."""
+    findings = []
+    if not config or not config.lint or not config.lint.ste or not config.lint.ste.types:
+        return findings
+
+    ste = config.lint.ste
+    placeholders = ",".join("?" for _ in ste.types)
+    query = (
+        f"SELECT id, type, title, source_file, line_number FROM artifacts "
+        f"WHERE defined = 1 AND type IN ({placeholders})"
+    )
+    params: list = list(ste.types)
+    if node_id:
+        query += " AND id = ?"
+        params.append(node_id)
+
+    for row in db.execute(query, params).fetchall():
+        fname = row["source_file"]
+        line_no = row["line_number"] or 1
+        text = row["title"] or ""
+        full_path = _resolve_file(db, fname)
+        if full_path:
+            lines = fcache.get_lines(full_path)
+            section = _artifact_section_text(lines, line_no)
+            if section:
+                text = section
+
+        # 1. Sentence word-count budget
+        if ste.max_sentence_words > 0:
+            for sentence in _clean_ste_sentences(text):
+                words = [w for w in re.findall(r"[A-Za-zА-Яа-яЁё0-9_-]+", sentence) if len(w) > 1 or w.isalnum()]
+                if len(words) > ste.max_sentence_words:
+                    findings.append({
+                        "severity": ste.severity, "category": "STE_LENGTH",
+                        "artifact_id": row["id"], "file": fname, "line": line_no,
+                        "message": (
+                            f"sentence has {len(words)} words (STE limit: {ste.max_sentence_words}); "
+                            "split into shorter active sentences"
+                        ),
+                    })
+                    break
+
+        # 2. Passive / agentless voice
+        if ste.ban_passive:
+            for pat in _STE_PASSIVE_PATTERNS:
+                m = pat.search(text)
+                if m:
+                    findings.append({
+                        "severity": ste.severity, "category": "STE_PASSIVE",
+                        "artifact_id": row["id"], "file": fname, "line": line_no,
+                        "message": f"passive/agentless wording '{m.group(0)}' — use active voice with explicit actor",
+                    })
+                    break
+
+        # 3. Banned bureaucratic / ambiguous phrases
+        low = text.lower()
+        for phrase in ste.banned_phrases:
+            if re.search(rf"(?<!\w){re.escape(phrase.lower())}(?!\w)", low):
+                findings.append({
+                    "severity": ste.severity, "category": "STE_PHRASE",
+                    "artifact_id": row["id"], "file": fname, "line": line_no,
+                    "message": f"non-STE bureaucratic/ambiguous phrase '{phrase}'",
+                })
+    return findings
+
+
+def _parse_okf_frontmatter(lines: list[str]) -> dict[str, str] | None:
+    """Parse lightweight top-level YAML frontmatter (`--- ... ---`) without PyYAML."""
+    if not lines or lines[0].strip() != "---":
+        return None
+    end_idx = None
+    for idx in range(1, min(len(lines), 80)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return None
+    fields: dict[str, str] = {}
+    for raw in lines[1:end_idx]:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" in raw and not raw.startswith((" ", "\t", "-")):
+            key, _, val = raw.partition(":")
+            cleaned = val.strip().strip('"').strip("'")
+            fields[key.strip()] = cleaned
+    return fields
+
+
+def _lint_okf(db, fcache: _FileCache, root: Path, config,
+              node_id: Optional[str] = None) -> list:
+    """Check 8: validate Open Knowledge Format (OKF v0.3) frontmatter & trust_tier boundaries."""
+    findings = []
+    if not config or not config.lint or not config.lint.okf or not config.lint.okf.enabled:
+        return findings
+
+    okf = config.lint.okf
+    if node_id:
+        row = db.execute(
+            "SELECT source_file FROM artifacts WHERE id = ? AND defined = 1",
+            (node_id,),
+        ).fetchone()
+        if not row or not row["source_file"]:
+            return findings
+        full = _resolve_file(db, row["source_file"])
+        md_files = [Path(full)] if full and Path(full).is_file() else []
+    else:
+        seen: set[Path] = set()
+        md_files = []
+        for sd in config.scan_dirs:
+            base = root / sd
+            if not base.exists():
+                continue
+            for p in sorted(base.rglob("*.md")):
+                res = p.resolve()
+                if res not in seen and p.is_file():
+                    seen.add(res)
+                    md_files.append(res)
+
+    file_trust: dict[str, str] = {}
+    for md_path in md_files:
+        try:
+            rel = md_path.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = md_path.name
+        lines = fcache.get_lines(str(md_path))
+        fm = _parse_okf_frontmatter(lines)
+        if fm is None:
+            findings.append({
+                "severity": okf.severity, "category": "OKF_FRONTMATTER",
+                "artifact_id": f"FILE:{rel}", "file": rel, "line": 1,
+                "message": "missing Open Knowledge Format YAML frontmatter (`---` with `type:`)",
+            })
+            continue
+
+        for req_field in okf.required_fields:
+            if not fm.get(req_field):
+                findings.append({
+                    "severity": okf.severity, "category": "OKF_FRONTMATTER",
+                    "artifact_id": f"FILE:{rel}", "file": rel, "line": 1,
+                    "message": f"OKF frontmatter missing required field '{req_field}'",
+                })
+
+        for rec_field in okf.recommended_fields:
+            if rec_field not in okf.required_fields and not fm.get(rec_field):
+                findings.append({
+                    "severity": "WARN", "category": "OKF_FRONTMATTER",
+                    "artifact_id": f"FILE:{rel}", "file": rel, "line": 1,
+                    "message": f"OKF frontmatter missing recommended field '{rec_field}'",
+                })
+
+        tier = fm.get("trust_tier", "").strip().lower()
+        if tier:
+            file_trust[rel] = tier
+            file_trust[md_path.name] = tier
+            if okf.allowed_trust_tiers and tier not in okf.allowed_trust_tiers:
+                findings.append({
+                    "severity": okf.severity, "category": "OKF_TRUST_TIER",
+                    "artifact_id": f"FILE:{rel}", "file": rel, "line": 1,
+                    "message": (
+                        f"invalid OKF trust_tier '{tier}' "
+                        f"(allowed: {', '.join(okf.allowed_trust_tiers)})"
+                    ),
+                })
+
+    # Optional cross-tier check: verified docs must not link to raw artifacts
+    if okf.forbid_verified_linking_raw and not node_id and file_trust:
+        rows = db.execute(
+            "SELECT e.source_id, e.target_id, a1.source_file AS src_file, a2.source_file AS dst_file, e.line_number "
+            "FROM edges e "
+            "JOIN artifacts a1 ON a1.id = e.source_id "
+            "JOIN artifacts a2 ON a2.id = e.target_id "
+            "WHERE a1.defined = 1 AND a2.defined = 1 AND e.relation_type != 'MENTIONS'"
+        ).fetchall()
+        for r in rows:
+            src_tier = file_trust.get(r["src_file"], "")
+            dst_tier = file_trust.get(r["dst_file"], "")
+            if src_tier == "verified" and dst_tier == "raw":
+                findings.append({
+                    "severity": okf.severity, "category": "OKF_TRUST_TIER",
+                    "artifact_id": r["source_id"], "file": r["src_file"], "line": r["line_number"] or 1,
+                    "message": (
+                        f"verified artifact '{r['source_id']}' links to raw artifact "
+                        f"'{r['target_id']}' ({r['dst_file']})"
+                    ),
+                })
+
+    return findings
+
+
 def do_lint(db, root: Path, config, node_id: Optional[str] = None,
             quick: bool = False) -> list:
     """Run all lint checks and return a list of findings."""
@@ -482,6 +691,8 @@ def do_lint(db, root: Path, config, node_id: Optional[str] = None,
 
     findings.extend(_lint_code_coverage(db, config, node_id))
     findings.extend(_lint_ears(db, fcache, config, node_id))
+    findings.extend(_lint_ste(db, fcache, config, node_id))
+    findings.extend(_lint_okf(db, fcache, root, config, node_id))
     if config:
         findings.extend(
             canonical_ownership_findings(
