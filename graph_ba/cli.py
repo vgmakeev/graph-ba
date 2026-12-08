@@ -166,13 +166,19 @@ classify = 'OQ-[A-Z0-9]+-\\d{2,4}'
 type = "INV"
 file = "docs/spec/domains/*.md"
 mode = "heading"
-pattern = '^-\\s+\\*\\*[`\\[]?(INV-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
+pattern = '^-\\s+\\*\\*[`\\[]?(INV-[A-Z0-9]+-\\d{2,4})[`\\]]?:?(?:\\*\\*)?\\s*(.+)'
 
 [[definitions]]
 type = "OPT"
 file = "docs/spec/domains/*.md"
 mode = "heading"
-pattern = '^-\\s+\\*\\*[`\\[]?(OPT-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
+pattern = '^-\\s+\\*\\*[`\\[]?(OPT-[A-Z0-9]+-\\d{2,4})[`\\]]?:?(?:\\*\\*)?\\s*(.+)'
+
+[[definitions]]
+type = "OPT"
+file = "docs/spec/domains/*.md"
+mode = "table"
+pattern = '^\\|\\s*\\*\\*[`\\[]?(OPT-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*\\|\\s*([^|]+)'
 
 [[definitions]]
 type = "DEV"
@@ -184,13 +190,13 @@ pattern = '^\\|\\s*\\*\\*[`\\[]?(DEV-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*\\|\\s*
 type = "INT"
 file = "docs/spec/integrations/*.md"
 mode = "heading"
-pattern = '^-\\s+\\*\\*[`\\[]?(INT-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
+pattern = '^-\\s+\\*\\*[`\\[]?(INT-[A-Z0-9]+-\\d{2,4})[`\\]]?:?(?:\\*\\*)?\\s*(.+)'
 
 [[definitions]]
 type = "VIEW"
 file = "docs/spec/workplaces/*.md"
 mode = "heading"
-pattern = '^-\\s+\\*\\*[`\\[]?(VIEW-[A-Z0-9]+-[A-Z0-9]+)[`\\]]?\\*\\*\\s*:?\\s*(.+)'
+pattern = '^\\s*(?:-|\\d+\\.)\\s+\\*\\*[`\\[]?(VIEW-[A-Z0-9]+-[A-Z0-9]+)[`\\]]?:?(?:\\*\\*)?\\s*(.+)'
 
 [[definitions]]
 type = "FLOW"
@@ -202,7 +208,7 @@ pattern = '^#+\\s+.*\\([`\\[]?(FLOW-[A-Z0-9]+-\\d{2,4})[`\\]]?\\)\\s*$'
 type = "OQ"
 file = "docs/spec/**/*.md"
 mode = "heading"
-pattern = '^-\\s+(?:\\[[ xX]\\]\\s+)?\\*\\*[`\\[]?(OQ-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
+pattern = '^-\\s+(?:\\[[ xX]\\]\\s+)?\\*\\*[`\\[]?(OQ-[A-Z0-9]+-\\d{2,4})[`\\]]?:?(?:\\*\\*)?\\s*(.+)'
 
 [lint]
 glossary_file = "docs/spec/glossary.md"
