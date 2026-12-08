@@ -15,6 +15,7 @@ DEFAULT_NON_REQ_TYPES = frozenset(
     {
         "FILE", "CODE", "TEST", "UI", "ACTION", "SURFACE",
         "RESOURCE", "RULE", "TASK", "CONNECTION", "UNKNOWN",
+        "TRANSITION", "INVARIANT", "POLICY", "DECISION",
     }
 )
 
@@ -123,8 +124,14 @@ def _linked_implementations(db: sqlite3.Connection, artifact_id: str) -> list[di
         "FROM edges e "
         "JOIN artifacts a ON a.id = e.source_id "
         "WHERE e.target_id = ? AND e.relation_type IN ('IMPLEMENTS', 'RENDERS') "
-        "ORDER BY a.type, a.id",
-        (artifact_id,),
+        "UNION "
+        "SELECT DISTINCT ui.id, ui.type, ui.source_file, ui.line_number "
+        "FROM edges e_impl "
+        "JOIN edges e_ui ON e_ui.target_id = e_impl.source_id AND e_ui.relation_type = 'RENDERS' "
+        "JOIN artifacts ui ON ui.id = e_ui.source_id "
+        "WHERE e_impl.target_id = ? AND e_impl.relation_type = 'IMPLEMENTS' "
+        "ORDER BY 2, 1",
+        (artifact_id, artifact_id),
     ).fetchall()
     return [dict(r) for r in rows]
 

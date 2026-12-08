@@ -87,9 +87,24 @@ def load_provider_graph(paths: list[Path], root: Path, config: ProjectConfig) ->
             for node in _records(document, "nodes"):
                 node_id = _text(node, "id")
                 entry = _node(node, provider, relative, config)
-                previous = graph.nodes.setdefault(node_id, entry)
-                if previous != entry:
-                    raise ValueError(f"conflicting definitions of node {node_id!r}")
+                previous = graph.nodes.get(node_id)
+                if previous is None:
+                    graph.nodes[node_id] = entry
+                elif previous != entry:
+                    if (
+                        previous["provider"] != entry["provider"]
+                        and previous["type"] == entry["type"]
+                        and previous["origin"] == entry["origin"]
+                    ):
+                        # Two distinct providers (e.g. mini-observed and mini-admin-3) may both
+                        # describe the same implementation node; merge preferring concrete files.
+                        fallback_files = {"pyproject.toml", "package.json", relative}
+                        if previous["source_file"] in fallback_files and entry["source_file"] not in fallback_files:
+                            graph.nodes[node_id] = {**previous, "source_file": entry["source_file"], "line_number": entry["line_number"]}
+                        if not graph.nodes[node_id]["title"] and entry["title"]:
+                            graph.nodes[node_id] = {**graph.nodes[node_id], "title": entry["title"]}
+                    else:
+                        raise ValueError(f"conflicting definitions of node {node_id!r}")
             for edge in _records(document, "edges"):
                 source, target = _text(edge, "source_id"), _text(edge, "target_id")
                 relation = _text(edge, "relation_type")

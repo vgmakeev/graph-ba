@@ -90,10 +90,10 @@ def cmd_import(ctx, force, refresh):
 @cli.command("init")
 @click.option(
     "--preset",
-    type=click.Choice(["default", "ears-fmea"]),
+    type=click.Choice(["default", "ears-fmea", "mini"]),
     default="default",
     show_default=True,
-    help="Template preset: 'default' (REQ/FEAT) or 'ears-fmea' (EARS + FMEA + JUnit + signoff)",
+    help="Template preset: 'default' (REQ/FEAT), 'ears-fmea' (EARS+FMEA), or 'mini' (Mini + mini-admin-3 + EARS/FMEA)",
 )
 @click.pass_context
 def cmd_init(ctx, preset):
@@ -106,7 +106,106 @@ def cmd_init(ctx, preset):
         print(f"Config already exists: {config_path}")
         return
 
-    if preset == "ears-fmea":
+    if preset == "mini":
+        template = """\
+# graph-ba.toml — Mini + mini-admin-3 + OKF + EARS/FMEA preset
+
+[scan]
+dirs = ["docs/ears"]
+
+[types.R]
+label = "EARS Business Rules"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(R-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'R-[A-Z0-9]+-\\d{2,4}'
+
+[types.OPT]
+label = "Platform Options"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(OPT-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'OPT-[A-Z0-9]+-\\d{2,4}'
+
+[types.DEV]
+label = "Deviations (FMEA)"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(DEV-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'DEV-[A-Z0-9]+-\\d{2,4}'
+
+[types.FLOW]
+label = "End-to-End Flows"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(FLOW-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'FLOW-[A-Z0-9]+-\\d{2,4}'
+
+[[definitions]]
+type = "R"
+file = "docs/ears/*.md"
+mode = "heading"
+pattern = '^-\\s+\\*\\*\\[(R-[A-Z0-9]+-\\d{2,4})\\]\\*\\*\\s+(.+)'
+
+[[definitions]]
+type = "OPT"
+file = "docs/ears/*.md"
+mode = "heading"
+pattern = '^-\\s+\\*\\*\\[(OPT-[A-Z0-9]+-\\d{2,4})\\]\\*\\*\\s+(.+)'
+
+[[definitions]]
+type = "FLOW"
+file = "docs/ears/*.md"
+mode = "heading"
+pattern = '^-\\s+\\*\\*\\[(FLOW-[A-Z0-9]+-\\d{2,4})\\]\\*\\*\\s+(.+)'
+
+[[definitions]]
+type = "DEV"
+file = "docs/ears/*.md"
+mode = "table"
+pattern = '^\\|\\s*\\*\\*(DEV-[A-Z0-9]+-\\d{2,4})\\*\\*\\s*\\|\\s*([^|]+)'
+
+[lint]
+glossary_file = "docs/ears/glossary.md"
+
+[lint.ears]
+types = ["R"]
+severity = "ERR"
+
+[lint.ste]
+types = ["R", "OPT", "FLOW"]
+max_sentence_words = 35
+severity = "WARN"
+
+[lint.okf]
+enabled = true
+severity = "WARN"
+
+[tests]
+dirs = ["tests"]
+extensions = ["py", "ts", "tsx"]
+
+[providers]
+graph_files = ["reports/graphba/mini-observed.json", "reports/graphba/mini-admin-observed.json"]
+junit_files = ["reports/junit/*.xml"]
+
+[[providers.refresh]]
+name = "mini-admin-3"
+command = ["npx", "mini-admin", "check", "--all-roles", "--export-graphba", "reports/graphba/mini-admin-observed.json"]
+inputs = ["web/src"]
+outputs = ["reports/graphba/mini-admin-observed.json"]
+
+[[providers.refresh]]
+name = "mini-observed"
+command = ["uv", "run", "mini", "context", "graphba", "--ui-graph", "reports/graphba/mini-admin-observed.json", "--output", "reports/graphba/mini-observed.json"]
+inputs = ["mini_app", "reports/graphba/mini-admin-observed.json"]
+outputs = ["reports/graphba/mini-observed.json"]
+
+[signoff]
+requirement_types = ["R", "OPT", "FLOW"]
+risk_types = ["DEV"]
+"""
+        config_path.write_text(template, encoding="utf-8")
+        print(f"Created Mini + mini-admin-3 config: {config_path}")
+        print("Next: graph-ba check --refresh --signoff reports/signoff.md")
+        return
+    elif preset == "ears-fmea":
         template = """\
 # graph-ba.toml — OKF + EARS + FMEA + GoRules JDM + JUnit preset
 # Recommended file header (Open Knowledge Format v0.3):
