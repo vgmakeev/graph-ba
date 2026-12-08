@@ -108,16 +108,47 @@ def cmd_init(ctx, preset):
 
     if preset == "mini":
         template = """\
-# graph-ba.toml — Mini + mini-admin-3 + OKF + EARS/FMEA preset
+# graph-ba.toml — Canonical Mini + mini-admin-3 preset (docs/spec/, 6 traced IDs + OQ)
+#
+# Spec layout (0% API/DB/UI names; implementation traces back via `trace=...`):
+#   docs/spec/glossary.md        — canonical terms, sources of truth, banned synonyms
+#   docs/spec/domains/*.md       — Write Truth: INV-*, OPT-*, DEV-* (FMEA), OQ-*
+#   docs/spec/workplaces/*.md    — Read & UX Truth: VIEW-* (Read Surface, questions, actions, examples)
+#   docs/spec/integrations/*.md  — External boundaries: INT-* (idempotency & degradation matrix)
+#   docs/spec/flows/*.md         — Multi-role handoffs: FLOW-*
 
 [scan]
-dirs = ["docs/ears"]
+dirs = ["docs/spec"]
 
-[types.R]
-label = "EARS Business Rules"
+[types.INV]
+label = "Domain Invariants & Rules"
 origin = "canonical"
-ref = '(?<![A-Za-z0-9-])(R-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
-classify = 'R-[A-Z0-9]+-\\d{2,4}'
+ref = '(?<![A-Za-z0-9-])(INV-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'INV-[A-Z0-9]+-\\d{2,4}'
+
+[types.INT]
+label = "External Integrations"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(INT-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'INT-[A-Z0-9]+-\\d{2,4}'
+
+[types.VIEW]
+label = "Workplace Views (Read Surface)"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(VIEW-[A-Z0-9]+-[A-Z0-9]+)(?![A-Za-z0-9-])'
+classify = 'VIEW-[A-Z0-9]+-[A-Z0-9]+'
+
+[types.FLOW]
+label = "End-to-End Handoff Flows"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(FLOW-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'FLOW-[A-Z0-9]+-\\d{2,4}'
+
+[types.DEV]
+label = "Deviations & Risks (FMEA)"
+origin = "canonical"
+ref = '(?<![A-Za-z0-9-])(DEV-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'DEV-[A-Z0-9]+-\\d{2,4}'
 
 [types.OPT]
 label = "Platform Options"
@@ -125,55 +156,59 @@ origin = "canonical"
 ref = '(?<![A-Za-z0-9-])(OPT-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
 classify = 'OPT-[A-Z0-9]+-\\d{2,4}'
 
-[types.DEV]
-label = "Deviations (FMEA)"
-origin = "canonical"
-ref = '(?<![A-Za-z0-9-])(DEV-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
-classify = 'DEV-[A-Z0-9]+-\\d{2,4}'
-
-[types.FLOW]
-label = "End-to-End Flows"
-origin = "canonical"
-ref = '(?<![A-Za-z0-9-])(FLOW-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
-classify = 'FLOW-[A-Z0-9]+-\\d{2,4}'
+[types.OQ]
+label = "Open Questions (Blockers)"
+origin = "human"
+ref = '(?<![A-Za-z0-9-])(OQ-[A-Z0-9]+-\\d{2,4})(?![A-Za-z0-9-])'
+classify = 'OQ-[A-Z0-9]+-\\d{2,4}'
 
 [[definitions]]
-type = "R"
-file = "docs/ears/*.md"
+type = "INV"
+file = "docs/spec/domains/*.md"
 mode = "heading"
-pattern = '^-\\s+\\*\\*\\[(R-[A-Z0-9]+-\\d{2,4})\\]\\*\\*\\s+(.+)'
+pattern = '^-\\s+\\*\\*[`\\[]?(INV-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
 
 [[definitions]]
 type = "OPT"
-file = "docs/ears/*.md"
+file = "docs/spec/domains/*.md"
 mode = "heading"
-pattern = '^-\\s+\\*\\*\\[(OPT-[A-Z0-9]+-\\d{2,4})\\]\\*\\*\\s+(.+)'
-
-[[definitions]]
-type = "FLOW"
-file = "docs/ears/*.md"
-mode = "heading"
-pattern = '^-\\s+\\*\\*\\[(FLOW-[A-Z0-9]+-\\d{2,4})\\]\\*\\*\\s+(.+)'
+pattern = '^-\\s+\\*\\*[`\\[]?(OPT-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
 
 [[definitions]]
 type = "DEV"
-file = "docs/ears/*.md"
+file = "docs/spec/domains/*.md"
 mode = "table"
-pattern = '^\\|\\s*\\*\\*(DEV-[A-Z0-9]+-\\d{2,4})\\*\\*\\s*\\|\\s*([^|]+)'
+pattern = '^\\|\\s*\\*\\*[`\\[]?(DEV-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*\\|\\s*([^|]+)'
+
+[[definitions]]
+type = "INT"
+file = "docs/spec/integrations/*.md"
+mode = "heading"
+pattern = '^-\\s+\\*\\*[`\\[]?(INT-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
+
+[[definitions]]
+type = "VIEW"
+file = "docs/spec/workplaces/*.md"
+mode = "heading"
+pattern = '^-\\s+\\*\\*[`\\[]?(VIEW-[A-Z0-9]+-[A-Z0-9]+)[`\\]]?\\*\\*\\s*:?\\s*(.+)'
+
+[[definitions]]
+type = "FLOW"
+file = "docs/spec/flows/*.md"
+mode = "heading"
+pattern = '^#+\\s+.*\\([`\\[]?(FLOW-[A-Z0-9]+-\\d{2,4})[`\\]]?\\)\\s*$'
+
+[[definitions]]
+type = "OQ"
+file = "docs/spec/**/*.md"
+mode = "heading"
+pattern = '^-\\s+(?:\\[[ xX]\\]\\s+)?\\*\\*[`\\[]?(OQ-[A-Z0-9]+-\\d{2,4})[`\\]]?\\*\\*\\s*(.+)'
 
 [lint]
-glossary_file = "docs/ears/glossary.md"
+glossary_file = "docs/spec/glossary.md"
+meetings_dir = "docs/input/meetings_refined"
 
-[lint.ears]
-types = ["R"]
-severity = "ERR"
-
-[lint.ste]
-types = ["R", "OPT", "FLOW"]
-max_sentence_words = 35
-severity = "WARN"
-
-[lint.okf]
+[lint.spec_hygiene]
 enabled = true
 severity = "WARN"
 
@@ -198,7 +233,7 @@ inputs = ["mini_app", "reports/graphba/mini-admin-observed.json"]
 outputs = ["reports/graphba/mini-observed.json"]
 
 [signoff]
-requirement_types = ["R", "OPT", "FLOW"]
+requirement_types = ["INV", "INT", "VIEW", "FLOW", "OPT"]
 risk_types = ["DEV"]
 """
         config_path.write_text(template, encoding="utf-8")

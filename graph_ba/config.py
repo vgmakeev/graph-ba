@@ -351,6 +351,21 @@ class OkfLintConfig:
 
 
 @dataclass
+class SpecHygieneLintConfig:
+    """Optional spec hygiene lint: open-question blockers and implementation-detail leaks."""
+    enabled: bool = True
+    open_question_types: List[str] = field(default_factory=lambda: ["OQ"])
+    forbid_patterns: List[str] = field(default_factory=lambda: [
+        r"/api/v\d+/",
+        r"\bSELECT\s+[\w*, ]+\s+FROM\b",
+        r"\bmini_app\.[a-z0-9_]+\b",
+        r"\b(?:ListReport|ObjectPage|MasterDetail|DataGrid|commands\.json)\b",
+    ])
+    ignore_types: List[str] = field(default_factory=lambda: ["FILE", "CODE", "TEST", "UI"])
+    severity: str = "WARN"
+
+
+@dataclass
 class LintConfig:
     """Configuration for the lint command."""
     glossary_file: Optional[str] = None
@@ -363,6 +378,7 @@ class LintConfig:
     ears: Optional[EarsLintConfig] = None
     ste: Optional[SteLintConfig] = None
     okf: Optional[OkfLintConfig] = None
+    spec_hygiene: Optional[SpecHygieneLintConfig] = None
 
 
 @dataclass
@@ -687,6 +703,17 @@ def load_config(root: Path) -> ProjectConfig:
                 ),
                 severity=str(okf_data.get("severity", okf_defaults.severity)),
             )
+        spec_hygiene_config = None
+        hygiene_data = lint_data.get("spec_hygiene")
+        if isinstance(hygiene_data, dict):
+            h_defaults = SpecHygieneLintConfig()
+            spec_hygiene_config = SpecHygieneLintConfig(
+                enabled=bool(hygiene_data.get("enabled", True)),
+                open_question_types=list(hygiene_data.get("open_question_types", h_defaults.open_question_types)),
+                forbid_patterns=list(hygiene_data.get("forbid_patterns", h_defaults.forbid_patterns)),
+                ignore_types=list(hygiene_data.get("ignore_types", h_defaults.ignore_types)),
+                severity=str(hygiene_data.get("severity", h_defaults.severity)),
+            )
         lint_config = LintConfig(
             glossary_file=lint_data.get("glossary_file"),
             meetings_dir=lint_data.get("meetings_dir", "00_Inputs/meetings_refined"),
@@ -696,6 +723,7 @@ def load_config(root: Path) -> ProjectConfig:
             ears=ears_config,
             ste=ste_config,
             okf=okf_config,
+            spec_hygiene=spec_hygiene_config,
         )
 
     # ── Signoff config ──

@@ -11,6 +11,7 @@ from click.testing import CliRunner
 from graph_ba.cli import cli
 from graph_ba.config import load_config
 from graph_ba.db import do_import, get_db
+from graph_ba.lint import do_lint
 from graph_ba.provider_graph import PROVIDER_SCHEMA, ProviderGraphError, load_provider_graph
 from graph_ba.signoff import DEFAULT_NON_REQ_TYPES, build_signoff_payload
 
@@ -213,13 +214,42 @@ graph_files = ["reports/mini-observed.json"]
     assert "ui:page:orders.list" in impl_ids
 
 
-def test_init_mini_preset_produces_valid_config(tmp_path: Path) -> None:
+def test_init_mini_preset_produces_valid_config_and_hygiene_lints(tmp_path: Path) -> None:
     runner = CliRunner()
     res = runner.invoke(cli, ["--root", str(tmp_path), "init", "--preset", "mini"])
     assert res.exit_code == 0, res.output
     cfg = load_config(tmp_path)
-    assert "R" in cfg.types
-    assert "DEV" in cfg.types
-    assert "FLOW" in cfg.types
+    for t in ("INV", "INT", "VIEW", "FLOW", "DEV", "OPT", "OQ"):
+        assert t in cfg.types
+    assert cfg.scan_dirs == ["docs/spec"]
+    assert cfg.lint is not None
+    assert cfg.lint.ears is None
+    assert cfg.lint.ste is None
+    assert cfg.lint.spec_hygiene is not None and cfg.lint.spec_hygiene.enabled
     assert "reports/graphba/mini-observed.json" in cfg.provider_graph_files
     assert "reports/graphba/mini-admin-observed.json" in cfg.provider_graph_files
+
+    # Verify canonical docs/spec/ scanning + OPEN_QUESTION + SPEC_TECH_LEAK
+    (tmp_path / "docs" / "spec" / "domains").mkdir(parents=True)
+    (tmp_path / "docs" / "spec" / "domains" / "orders.md").write_text(
+        """# Заказы
+
+- **`INV-ORD-01`** Запрещено отгружать заказ без утверждённого макета.
+- **`INV-ORD-02`** При чтении /api/v1/orders нужно фильтровать через ListReport.
+- **`OQ-ORD-01`** Нужно ли требовать вторую подпись для повторного тиража?
+- [x] **`OQ-ORD-02`** Валюта отгрузки — всегда рубли (Решено).
+
+| Код | Риск | Последствие | Закрыто |
+|---|---|---|---|
+| **DEV-ORD-01** | Отгрузка без подписи | Брак тиража | INV-ORD-01 |
+""",
+        encoding="utf-8",
+    )
+    db = get_db(tmp_path / ".graph-ba.db")
+    do_import(tmp_path, db, quiet=True)
+    findings = do_lint(db, tmp_path, cfg, quick=True)
+    cats = {(f["category"], f["artifact_id"]) for f in findings}
+    assert ("OPEN_QUESTION", "OQ-ORD-01") in cats
+    assert ("OPEN_QUESTION", "OQ-ORD-02") not in cats
+    assert ("SPEC_TECH_LEAK", "INV-ORD-02") in cats
+    assert ("SPEC_TECH_LEAK", "INV-ORD-01") not in cats

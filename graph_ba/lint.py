@@ -667,6 +667,75 @@ def _lint_okf(db, fcache: _FileCache, root: Path, config,
     return findings
 
 
+_RESOLVED_OQ_RE = re.compile(
+    r"(?:\[x\]|\b(?:resolved|closed|decided|решено|закрыто)\b)",
+    re.IGNORECASE,
+)
+
+
+def _lint_spec_hygiene(db, fcache: _FileCache, config, node_id: Optional[str] = None) -> list:
+    """Check spec hygiene: unresolved open questions (OQ-*) and technical leaks in canonical specs."""
+    hygiene = config.lint.spec_hygiene if (config and config.lint) else None
+    if not hygiene or not hygiene.enabled:
+        return []
+
+    findings: list = []
+    oq_types = set(hygiene.open_question_types or [])
+    ignore_types = set(hygiene.ignore_types or []) | oq_types
+    compiled_leaks = [re.compile(pat) for pat in (hygiene.forbid_patterns or [])]
+
+    query = "SELECT id, type, origin, title, source_file, line_number FROM artifacts WHERE defined = 1"
+    params: list = []
+    if node_id:
+        query += " AND id = ?"
+        params.append(node_id)
+
+    for row in db.execute(query, params).fetchall():
+        art_id = row["id"]
+        art_type = row["type"]
+        fname = row["source_file"]
+        art_line = row["line_number"] or 1
+        full_path = _resolve_file(db, fname)
+        lines = fcache.get_lines(full_path) if full_path else []
+        line_text = lines[art_line - 1] if (lines and 1 <= art_line <= len(lines)) else (row["title"] or "")
+
+        if art_type in oq_types:
+            if not _RESOLVED_OQ_RE.search(line_text):
+                findings.append({
+                    "severity": hygiene.severity,
+                    "category": "OPEN_QUESTION",
+                    "artifact_id": art_id,
+                    "file": fname,
+                    "line": art_line,
+                    "message": f"unresolved open question '{art_id}' — do not guess; clarify or mark [x]/Решено",
+                })
+            continue
+
+        if art_type in ignore_types or row["origin"] in ("implementation", "evidence", "container"):
+            continue
+        if not compiled_leaks:
+            continue
+
+        section_text = _artifact_section_text(lines, art_line) if lines else line_text
+        for pat in compiled_leaks:
+            m = pat.search(section_text)
+            if m:
+                findings.append({
+                    "severity": hygiene.severity,
+                    "category": "SPEC_TECH_LEAK",
+                    "artifact_id": art_id,
+                    "file": fname,
+                    "line": art_line,
+                    "message": (
+                        f"implementation detail '{m.group(0)}' leaked into spec '{art_id}' "
+                        "(keep specs free of API paths, SQL, Python modules, and UI component names)"
+                    ),
+                })
+                break
+
+    return findings
+
+
 def do_lint(db, root: Path, config, node_id: Optional[str] = None,
             quick: bool = False) -> list:
     """Run all lint checks and return a list of findings."""
@@ -693,6 +762,7 @@ def do_lint(db, root: Path, config, node_id: Optional[str] = None,
     findings.extend(_lint_ears(db, fcache, config, node_id))
     findings.extend(_lint_ste(db, fcache, config, node_id))
     findings.extend(_lint_okf(db, fcache, root, config, node_id))
+    findings.extend(_lint_spec_hygiene(db, fcache, config, node_id))
     if config:
         findings.extend(
             canonical_ownership_findings(
