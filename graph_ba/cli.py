@@ -1327,7 +1327,14 @@ _CODE_FENCE_RE = re.compile(r"^```")
 
 def _meter_should_fail(payload: dict, *, strict: bool) -> bool:
     c = payload["counts"]
-    if c["provider_err"] > 0 or c["lint_err"] > 0 or c["failed"] > 0 or c.get("risks_failed", 0) > 0:
+    if (
+        c["provider_err"] > 0
+        or c["lint_err"] > 0
+        or c["failed"] > 0
+        or c.get("risks_failed", 0) > 0
+        or c.get("flows_err", 0) > 0
+        or c.get("lock_drifted", 0) > 0
+    ):
         return True
     if strict and (
         c["missing"] > 0
@@ -1335,6 +1342,9 @@ def _meter_should_fail(payload: dict, *, strict: bool) -> bool:
         or c.get("stale", 0) > 0
         or c.get("risks_unmitigated", 0) > 0
         or c.get("risks_unproved", 0) > 0
+        or c.get("evidence_unaddressed", 0) > 0
+        or c.get("lock_unsigned", 0) > 0
+        or c.get("lock_removed", 0) > 0
     ):
         return True
     return False
@@ -1445,6 +1455,117 @@ def cmd_signoff(ctx, types_csv, commit, refresh, output_path):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(md, encoding="utf-8")
         print(f"Sign-off report written: {output_path}")
+    else:
+        print(md)
+
+
+@cli.command("evidence")
+@click.option("--strict", is_flag=True, help="Exit 1 if any SRC/REF evidence item is unaddressed")
+@local_json_option
+@click.pass_context
+def cmd_evidence(ctx, strict):
+    """Verify Layer -1 Discovery & Reference completeness (SRC-*/REF-* -> spec or WAIVE-*)."""
+    from graph_ba.config import load_config
+    from graph_ba.evidence import build_evidence_report, render_evidence_markdown
+    from graph_ba.flows import load_flows
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    config = load_config(root)
+    flow_refs = {f.id: f.all_refs() for f in load_flows(root, config)}
+    with closing(_conn(ctx)) as db:
+        _require_graph(ctx, db)
+        report = build_evidence_report(db, config, flow_refs=flow_refs)
+    if not _json_out(ctx, report):
+        if report["enabled"]:
+            print(render_evidence_markdown(report))
+        else:
+            print("No [evidence] section configured in graph-ba.toml")
+    if strict and report["counts"]["unaddressed"] > 0:
+        ctx.exit(1)
+
+
+@cli.command("flows")
+@click.option("--strict", is_flag=True, help="Exit 1 if any choreography has errors or warnings")
+@local_json_option
+@click.pass_context
+def cmd_flows(ctx, strict):
+    """Validate FLOW-* choreographies and compute all-transitions + N-switch=1 covering paths."""
+    from graph_ba.config import load_config
+    from graph_ba.flows import build_flows_report, render_flows_markdown
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    config = load_config(root)
+    with closing(_conn(ctx)) as db:
+        _require_graph(ctx, db)
+        report = build_flows_report(root, config, db=db)
+    if not _json_out(ctx, report):
+        if report["enabled"]:
+            print(render_flows_markdown(report))
+        else:
+            print("No [flows] section configured in graph-ba.toml")
+    if report["counts"]["errors"] > 0 or (strict and report["counts"]["warnings"] > 0):
+        ctx.exit(1)
+
+
+@cli.command("lock")
+@click.option("--signer", default="", help="Human signer name/handle (writes/updates signoff.lock.json)")
+@click.option("--note", default="", help="Optional sign-off note")
+@click.option("--check", "check_only", is_flag=True, help="Verify current state against signoff.lock.json without writing")
+@local_json_option
+@click.pass_context
+def cmd_lock(ctx, signer, note, check_only):
+    """Sign or verify the selective human sign-off lock (signoff.lock.json)."""
+    from graph_ba.config import load_config
+    from graph_ba.signoff_lock import verify_signoff_lock, write_signoff_lock
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    config = load_config(root)
+    with closing(_conn(ctx)) as db:
+        _require_graph(ctx, db)
+        if check_only or not signer:
+            report = verify_signoff_lock(db, root, config)
+            if not _json_out(ctx, report):
+                lc = report["counts"]
+                print(
+                    f"lock ({report['lock_file']}): {lc['ok']} ok, {lc['drifted']} drifted, "
+                    f"{lc['unsigned']} unsigned, {lc['removed']} removed"
+                )
+                for key in report["drifted_ids"]:
+                    print(f"  DRIFTED:  {key}")
+                for key in report["unsigned_ids"]:
+                    print(f"  UNSIGNED: {key}")
+                for key in report["removed_ids"]:
+                    print(f"  REMOVED:  {key}")
+            if (
+                not report["exists"]
+                or report["counts"]["drifted"] > 0
+                or report["counts"]["unsigned"] > 0
+                or report["counts"]["removed"] > 0
+            ):
+                ctx.exit(1)
+            return
+        doc = write_signoff_lock(db, root, config, signer=signer, note=note)
+    if not _json_out(ctx, doc):
+        print(f"Signed {doc['count']} critical items by {doc['signed_by']} -> {config.lock.file}")
+
+
+@cli.command("digest")
+@click.option("--output", "output_path", type=click.Path(path_type=Path), default=None, help="Write Human Review Digest Markdown to file")
+@click.pass_context
+def cmd_digest(ctx, output_path):
+    """Render a compact Human Review Digest (Evidence + Flows + Contracts + Lock status)."""
+    from graph_ba.config import load_config
+    from graph_ba.signoff_lock import render_review_digest_markdown
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    config = load_config(root)
+    with closing(_conn(ctx)) as db:
+        _require_graph(ctx, db)
+        md = render_review_digest_markdown(db, root, config)
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(md, encoding="utf-8")
+        print(f"Review digest written: {output_path}")
     else:
         print(md)
 

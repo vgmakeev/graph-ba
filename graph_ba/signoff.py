@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from .config import ProjectConfig
+from .evidence import build_evidence_report, render_evidence_markdown
+from .flows import build_flows_report, load_flows, render_flows_markdown
 from .lint import do_lint
+from .signoff_lock import verify_signoff_lock
 from .test_quality import audit_test_proof_quality
 
 DEFAULT_NON_REQ_TYPES = frozenset(
@@ -361,6 +364,12 @@ def build_signoff_payload(
     unproved_risks = [r["id"] for r in risks if r["verdict"] == "mitigated_unproved"]
     failed_risks = [r["id"] for r in risks if r["verdict"] == "failed"]
 
+    flow_specs = load_flows(root, config)
+    flow_refs = {f.id: f.all_refs() for f in flow_specs}
+    evidence_report = build_evidence_report(db, config, flow_refs=flow_refs)
+    flows_report = build_flows_report(root, config, db=db)
+    lock_report = verify_signoff_lock(db, root, config)
+
     return {
         "commit": resolved_commit or "",
         "head_commit": head_sha,
@@ -384,6 +393,19 @@ def build_signoff_payload(
             "risks_unmitigated": len(unmitigated_risks),
             "risks_unproved": len(unproved_risks),
             "risks_failed": len(failed_risks),
+            "evidence_total": evidence_report["counts"]["total"],
+            "evidence_covered": evidence_report["counts"]["covered"],
+            "evidence_waived": evidence_report["counts"]["waived"],
+            "evidence_unaddressed": evidence_report["counts"]["unaddressed"],
+            "flows_total": flows_report["counts"]["flows"],
+            "flows_steps": flows_report["counts"]["steps"],
+            "flows_pairs": flows_report["counts"]["transition_pairs"],
+            "flows_handovers": flows_report["counts"]["handovers"],
+            "flows_err": flows_report["counts"]["errors"],
+            "flows_warn": flows_report["counts"]["warnings"],
+            "lock_drifted": lock_report["counts"]["drifted"],
+            "lock_unsigned": lock_report["counts"]["unsigned"],
+            "lock_removed": lock_report["counts"]["removed"],
         },
         "passed_ids": passed_reqs,
         "failed_ids": failed_reqs,
@@ -392,6 +414,9 @@ def build_signoff_payload(
         "lint_findings": lint_findings,
         "diagnostics": diagnostics,
         "risks": risks,
+        "evidence": evidence_report,
+        "flows": flows_report,
+        "lock": lock_report,
         "requirements": reqs,
     }
 
@@ -423,6 +448,27 @@ def format_meter(payload: dict[str, Any], *, verbose: bool = False) -> str:
             extra_bits.append(f"{c['risks_failed']} failed")
         extra_str = f" ({', '.join(extra_bits)})" if extra_bits else ""
         lines.append(f"risks:     {r_proved}/{r_total} mitigated & proved{extra_str}")
+    ev = payload.get("evidence") or {}
+    if ev.get("enabled"):
+        ec = ev["counts"]
+        lines.append(
+            f"evidence:  {ec['covered'] + ec['waived']}/{ec['total']} addressed "
+            f"({ec['covered']} covered, {ec['waived']} waived, {ec['unaddressed']} unaddressed)"
+        )
+    fl = payload.get("flows") or {}
+    if fl.get("enabled"):
+        fc = fl["counts"]
+        lines.append(
+            f"flows:     {fc['flows']} flows | {fc['steps']} steps | {fc['handovers']} handovers | "
+            f"{fc['transition_pairs']} N-switch pairs ({fc['errors']} err, {fc['warnings']} warn)"
+        )
+    lk = payload.get("lock") or {}
+    if lk.get("enabled"):
+        lc = lk["counts"]
+        state = "clean" if lk["exists"] and lc["drifted"] == 0 and lc["unsigned"] == 0 and lc["removed"] == 0 else "NEEDS RE-SIGN"
+        lines.append(
+            f"lock:      {state} ({lc['ok']} ok, {lc['drifted']} drifted, {lc['unsigned']} unsigned, {lc['removed']} removed)"
+        )
 
     for f in payload["lint_findings"]:
         if f["severity"] == "ERR" or verbose:
@@ -445,6 +491,17 @@ def format_meter(payload: dict[str, Any], *, verbose: bool = False) -> str:
     unmit_risk_ids = [r["id"] for r in payload.get("risks", []) if r["verdict"] == "unmitigated"]
     if unmit_risk_ids:
         lines.append(f"  unmitigated risks: {', '.join(unmit_risk_ids)}")
+    for d in (payload.get("flows") or {}).get("diagnostics", ()):
+        if d["severity"] == "ERR" or verbose:
+            lines.append(f"  [flow:{d['rule']}] {d['flow_id']} -> {d['message']}")
+    unaddr = (payload.get("evidence") or {}).get("unaddressed_ids", ())
+    if unaddr:
+        lines.append(f"  unaddressed evidence: {', '.join(unaddr[:15])}")
+    lk = payload.get("lock") or {}
+    if lk.get("drifted_ids"):
+        lines.append(f"  lock drifted: {', '.join(lk['drifted_ids'][:15])}")
+    if lk.get("unsigned_ids") and verbose:
+        lines.append(f"  lock unsigned: {', '.join(lk['unsigned_ids'][:15])}")
 
     return "\n".join(lines)
 
@@ -518,6 +575,14 @@ def render_signoff_markdown(payload: dict[str, Any]) -> str:
                 f"| `{r['id']}` | {title} | {mits} | {risk_badges[r['verdict']]} |"
             )
         lines.append("")
+
+    ev_md = render_evidence_markdown(payload.get("evidence") or {})
+    if ev_md:
+        lines.append(ev_md)
+
+    fl_md = render_flows_markdown(payload.get("flows") or {})
+    if fl_md:
+        lines.append(fl_md)
 
     lines.extend(["## Requirements & Distinguishing Examples", ""])
     badges = {"passed": "✅ Verified", "failed": "❌ Failed", "missing": "⬜ Missing proof"}

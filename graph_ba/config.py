@@ -325,6 +325,29 @@ class SignoffConfig:
 
 
 @dataclass
+class EvidenceConfig:
+    """Layer -1 Discovery & Reference completeness (SRC-* / REF-* -> canonical or WAIVE-*)."""
+    evidence_types: List[str] = field(default_factory=list)
+    waiver_types: List[str] = field(default_factory=lambda: ["WAIVE"])
+    target_types: List[str] = field(default_factory=list)
+
+
+@dataclass
+class FlowsConfig:
+    """Cross-workspace process choreography specs (FLOW-*.toml / *.json)."""
+    files: List[str] = field(default_factory=list)
+
+
+@dataclass
+class LockConfig:
+    """Selective human sign-off lock over critical contracts, invariants, waivers, and flows."""
+    file: str = "signoff.lock.json"
+    artifact_types: List[str] = field(default_factory=list)
+    include_flows: bool = True
+    contract_digest_files: List[str] = field(default_factory=list)
+
+
+@dataclass
 class SteLintConfig:
     """Optional ASD-STE100-inspired controlled-language lint (RU + EN)."""
     types: List[str] = field(default_factory=list)
@@ -419,6 +442,12 @@ class ProjectConfig:
     lint: Optional[LintConfig] = None
     # Signoff / verification meter
     signoff: Optional[SignoffConfig] = None
+    # Layer -1 evidence completeness (SRC-* / REF-*)
+    evidence: Optional[EvidenceConfig] = None
+    # Cross-workspace process choreography specs (FLOW-*)
+    flows: Optional[FlowsConfig] = None
+    # Selective human sign-off lock (signoff.lock.json)
+    lock: Optional[LockConfig] = None
 
 
 def load_config(root: Path) -> ProjectConfig:
@@ -735,6 +764,35 @@ def load_config(root: Path) -> ProjectConfig:
             risk_types=list(signoff_data.get("risk_types", [])),
         )
 
+    # ── Evidence (Layer -1) config ──
+    evidence_data = data.get("evidence")
+    evidence_config = None
+    if isinstance(evidence_data, dict):
+        evidence_config = EvidenceConfig(
+            evidence_types=list(evidence_data.get("evidence_types", [])),
+            waiver_types=list(evidence_data.get("waiver_types", ["WAIVE"])),
+            target_types=list(evidence_data.get("target_types", [])),
+        )
+
+    # ── Choreography flows config ──
+    flows_data = data.get("flows")
+    flows_config = None
+    if isinstance(flows_data, dict):
+        flows_config = FlowsConfig(
+            files=list(flows_data.get("files", [])),
+        )
+
+    # ── Human sign-off lock config ──
+    lock_data = data.get("lock")
+    lock_config = None
+    if isinstance(lock_data, dict):
+        lock_config = LockConfig(
+            file=str(lock_data.get("file", "signoff.lock.json")),
+            artifact_types=list(lock_data.get("artifact_types", [])),
+            include_flows=bool(lock_data.get("include_flows", True)),
+            contract_digest_files=list(lock_data.get("contract_digest_files", [])),
+        )
+
     return ProjectConfig(
         scan_dirs=scan_dirs,
         types=types,
@@ -762,6 +820,9 @@ def load_config(root: Path) -> ProjectConfig:
         graph_native=graph_native_config,
         lint=lint_config,
         signoff=signoff_config,
+        evidence=evidence_config,
+        flows=flows_config,
+        lock=lock_config,
     )
 
 
