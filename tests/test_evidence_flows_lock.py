@@ -256,3 +256,99 @@ def test_signoff_lock_detects_contract_and_spec_drift(tmp_path: Path) -> None:
     assert "contract:isa95.job_order.begin" in text
     assert "FLOW-EX-01" in text
     assert "SRC-MTG-03" in text
+
+
+def test_jdm_signoff_lock_layout_invariance_drift_and_literate_render(tmp_path: Path) -> None:
+    root = _make_project(tmp_path)
+    (root / "rules").mkdir(parents=True)
+    jdm_path = root / "rules" / "readiness_guard.jdm.json"
+    jdm_doc = {
+        "contentType": "application/vnd.gorules.decision",
+        "metadata": {
+            "id": "RULE-EX-01",
+            "title": "Readiness gate before shift start",
+            "owner": "Shift Lead",
+            "why": "Starting a line before tool verification wastes an entire tinplate batch.",
+            "traces": ["INV-EX-02", "DEV-EX-01", "SRC-MTG-01"],
+        },
+        "nodes": [
+            {"id": "in", "type": "inputNode", "name": "Input", "position": {"x": 10, "y": 20}},
+            {
+                "id": "dt",
+                "type": "decisionTableNode",
+                "name": "Readiness table",
+                "position": {"x": 200, "y": 20},
+                "content": {
+                    "hitPolicy": "collect",
+                    "inputs": [{"id": "i1", "name": "Ready", "field": "is_ready"}],
+                    "outputs": [{"id": "o1", "name": "Action", "field": "decision"}],
+                    "rules": [
+                        {
+                            "_id": "block_unready",
+                            "_description": "Block start until checklist passes.",
+                            "i1": "false",
+                            "o1": '"block"',
+                        }
+                    ],
+                },
+            },
+            {"id": "out", "type": "outputNode", "name": "Output", "position": {"x": 400, "y": 20}},
+        ],
+        "edges": [
+            {"id": "e1", "sourceId": "in", "targetId": "dt"},
+            {"id": "e2", "sourceId": "dt", "targetId": "out"},
+        ],
+        "testCases": [
+            {
+                "id": "EX-JDM-01",
+                "name": "Unready machine is blocked",
+                "input": {"is_ready": False},
+                "expectedRuleIds": ["block_unready"],
+                "expectedBlockerCodes": ["unready"],
+            }
+        ],
+    }
+    jdm_path.write_text(json.dumps(jdm_doc, indent=2), encoding="utf-8")
+
+    # Enable JDM provider in graph-ba.toml
+    toml_path = root / "graph-ba.toml"
+    toml_path.write_text(
+        toml_path.read_text(encoding="utf-8") + '\n[providers]\njdm_files = ["rules/*.jdm.json"]\n',
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    assert runner.invoke(cli, ["--root", str(root), "import", "--force"]).exit_code == 0
+    assert runner.invoke(cli, ["--root", str(root), "lock", "--signer", "vladimir"]).exit_code == 0
+
+    clean = runner.invoke(cli, ["--root", str(root), "lock", "--check", "--json"])
+    assert clean.exit_code == 0, clean.output
+    assert json.loads(clean.output)["counts"]["ok"] == 6  # +1 jdm:RULE-EX-01
+
+    # Moving a box visually (position change only) must NOT break signoff.lock
+    jdm_doc["nodes"][1]["position"] = {"x": 999, "y": 500}
+    jdm_path.write_text(json.dumps(jdm_doc, indent=2), encoding="utf-8")
+    assert runner.invoke(cli, ["--root", str(root), "import"]).exit_code == 0
+    still_clean = runner.invoke(cli, ["--root", str(root), "lock", "--check", "--json"])
+    assert still_clean.exit_code == 0, still_clean.output
+
+    # Changing human WHY or rule logic MUST trigger drift
+    jdm_doc["metadata"]["why"] = "Weakened rationale without approval."
+    jdm_path.write_text(json.dumps(jdm_doc, indent=2), encoding="utf-8")
+    assert runner.invoke(cli, ["--root", str(root), "import"]).exit_code == 0
+    drifted = runner.invoke(cli, ["--root", str(root), "lock", "--check", "--json"])
+    assert drifted.exit_code == 1
+    assert json.loads(drifted.output)["drifted_ids"] == ["jdm:RULE-EX-01"]
+
+    # Literate spec command renders unified human-readable book
+    lit_out = root / "reports" / "literate-spec.md"
+    lit = runner.invoke(cli, ["--root", str(root), "literate", "--output", str(lit_out)])
+    assert lit.exit_code == 0, lit.output
+    lit_text = lit_out.read_text(encoding="utf-8")
+    assert "Literate Executable Specification" in lit_text
+    assert "RULE-EX-01" in lit_text
+    assert "Почему / Здравый смысл" in lit_text
+    assert "Block start until checklist passes." in lit_text
+    assert "EX-JDM-01" in lit_text
+    assert "FLOW-EX-01" in lit_text
+    assert "isa95.job_order.begin" in lit_text

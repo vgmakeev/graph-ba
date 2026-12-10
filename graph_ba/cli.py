@@ -1553,7 +1553,7 @@ def cmd_lock(ctx, signer, note, check_only):
 @click.option("--output", "output_path", type=click.Path(path_type=Path), default=None, help="Write Human Review Digest Markdown to file")
 @click.pass_context
 def cmd_digest(ctx, output_path):
-    """Render a compact Human Review Digest (Evidence + Flows + Contracts + Lock status)."""
+    """Render a compact Human Review Digest (Evidence + JDM + Flows + Contracts + Lock status)."""
     from graph_ba.config import load_config
     from graph_ba.signoff_lock import render_review_digest_markdown
 
@@ -1566,6 +1566,27 @@ def cmd_digest(ctx, output_path):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(md, encoding="utf-8")
         print(f"Review digest written: {output_path}")
+    else:
+        print(md)
+
+
+@cli.command("literate")
+@click.option("--output", "output_path", type=click.Path(path_type=Path), default=None, help="Write unified Literate Executable Spec Markdown to file")
+@click.pass_context
+def cmd_literate(ctx, output_path):
+    """Render a unified Literate Executable Specification (WHY + GoRules JDM + FLOW-* + Contracts + Evidence)."""
+    from graph_ba.config import load_config
+    from graph_ba.signoff_lock import render_literate_spec_markdown
+
+    root = Path(ctx.obj.get("root", ".")).resolve()
+    config = load_config(root)
+    with closing(_conn(ctx)) as db:
+        _require_graph(ctx, db)
+        md = render_literate_spec_markdown(db, root, config)
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(md, encoding="utf-8")
+        print(f"Literate spec written: {output_path}")
     else:
         print(md)
 

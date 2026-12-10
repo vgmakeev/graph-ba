@@ -18,6 +18,7 @@ from typing import Any
 from .config import ProjectConfig
 from .evidence import build_evidence_report, render_evidence_markdown
 from .flows import build_flows_report, load_flows, render_flows_markdown
+from .jdm_provider import load_jdm_documents, render_jdm_literate_markdown
 
 LOCK_SCHEMA = "graph-ba.signoff-lock.v1"
 
@@ -87,7 +88,19 @@ def compute_current_lock_entries(
                 "sha256": _sha256_canonical(flow.to_canonical_dict()),
             }
 
-    # 3. External backend contract digests (e.g. mini-contract-digest.json)
+    # 3. Executable GoRules JDM decision models (Spec + WHY + Rules + testCases)
+    if lock_cfg.include_jdm:
+        for doc in load_jdm_documents(root, config):
+            key = f"jdm:{doc['id']}"
+            entries[key] = {
+                "kind": "jdm",
+                "type": "RULE",
+                "source_file": doc["rel_path"],
+                "title": doc["title"],
+                "sha256": _sha256_canonical(doc["canonical"]),
+            }
+
+    # 4. External backend contract digests (e.g. mini-contract-digest.json)
     for rel_digest in lock_cfg.contract_digest_files:
         digest_path = root / rel_digest
         if not digest_path.is_file():
@@ -267,6 +280,10 @@ def render_review_digest_markdown(
     if evidence_report["enabled"]:
         lines.append(render_evidence_markdown(evidence_report))
 
+    jdm_md = render_jdm_literate_markdown(root, config)
+    if jdm_md:
+        lines.append(jdm_md)
+
     if flows_report["enabled"]:
         lines.append(render_flows_markdown(flows_report))
 
@@ -303,6 +320,125 @@ def render_review_digest_markdown(
                 lines.append(
                     f"| `{cmd['code']}` | {fields_col} | `{perm}` | {writes} | {ext} | {trace} |"
                 )
+            lines.append("")
+
+    return "\n".join(lines)
+
+
+def render_literate_spec_markdown(
+    db: sqlite3.Connection,
+    root: Path,
+    config: ProjectConfig | None,
+) -> str:
+    """Render a unified Literate Executable Specification uniting all worlds into one readable book.
+
+    Combines:
+      1. Sign-Off Lock status across Invariants, Waivers, JDM Decision Models, Flows, and Contracts,
+      2. Executable GoRules JDM Decision Models (human WHY + decision tables + per-row rationales + testCases),
+      3. Cross-Workspace Choreographies (FLOW-* Mermaid + role handovers + transition-pair coverage),
+      4. Backend Command Contracts (Pydantic schemas/bounds + RBAC permissions + DB writes),
+      5. Layer -1 Client Interviews & Waivers (SRC-* / REF-* / WAIVE-*),
+      6. Canonical Invariants & FMEA Risks from the traceability graph.
+    """
+    flows = load_flows(root, config)
+    flow_refs = {f.id: f.all_refs() for f in flows}
+    evidence_report = build_evidence_report(db, config, flow_refs=flow_refs)
+    flows_report = build_flows_report(root, config, db=db)
+    lock_report = verify_signoff_lock(db, root, config)
+    jdm_docs = load_jdm_documents(root, config)
+
+    lines = [
+        "# Literate Executable Specification (Unified Spec = Code = Proof)",
+        "",
+        "> Автоматически собранный человекочитаемый документ из живых исполняемых артефактов: "
+        "GoRules JDM таблиц решений (с полем `why` и встроенными `testCases`), межролевых процессов `FLOW-*`, "
+        "контрактов команд бэкенда и первоисточников `SRC-*`/`MTG-*`. "
+        "Любое изменение в правилах, схеме или процессе меняет хеш в `signoff.lock.json`.",
+        "",
+    ]
+
+    if lock_report["enabled"]:
+        lc = lock_report["counts"]
+        status_str = (
+            "✅ CLEAN (соответствует подписи человека)"
+            if lock_report["exists"] and lc["drifted"] == 0 and lc["unsigned"] == 0 and lc["removed"] == 0
+            else "⚠️ REQUIRES HUMAN RE-SIGN"
+        )
+        lines.extend(
+            [
+                "## 1. Статус подписи (`signoff.lock.json`)",
+                "",
+                f"- **Статус:** {status_str}",
+                f"- **Подписант:** `{lock_report['signed_by'] or '—'}` · **Дата:** `{lock_report['signed_at'] or '—'}`",
+                f"- **Охват:** `{lc['ok']}` ok · `{lc['drifted']}` drifted · `{lc['unsigned']}` unsigned · `{lc['removed']}` removed",
+                f"- **Исполняемых JDM-таблиц:** `{len(jdm_docs)}` · **Процессов `FLOW-*`:** `{len(flows)}`",
+                "",
+            ]
+        )
+
+    jdm_md = render_jdm_literate_markdown(root, config)
+    if jdm_md:
+        lines.append(jdm_md)
+
+    if flows_report["enabled"]:
+        lines.append(render_flows_markdown(flows_report))
+
+    if config and config.lock and config.lock.contract_digest_files:
+        for rel_digest in config.lock.contract_digest_files:
+            digest_path = root / rel_digest
+            if not digest_path.is_file():
+                continue
+            data = json.loads(digest_path.read_text(encoding="utf-8"))
+            commands = data.get("commands") or []
+            lines.extend(
+                [
+                    f"## Backend Command Contracts (`{rel_digest}`)",
+                    "",
+                    f"**Total commands:** {len(commands)}",
+                    "",
+                    "| Command | Input Fields & Bounds | Permission | Writes (DB) | Trace |",
+                    "|---|---|---|---|---|",
+                ]
+            )
+            for cmd in commands:
+                fields_bits = []
+                for fld in cmd.get("input_fields", ()):
+                    req = "*" if fld.get("required") else ""
+                    bounds = fld.get("bounds") or ""
+                    b_str = f" ({bounds})" if bounds else ""
+                    fields_bits.append(f"`{fld['name']}{req}`: {fld.get('type', 'any')}{b_str}")
+                fields_col = "; ".join(fields_bits) if fields_bits else "—"
+                perm = cmd.get("permission") or "—"
+                writes = ", ".join(f"`{w}`" for w in (cmd.get("writes") or ())) or "—"
+                trace = ", ".join(f"`{t}`" for t in (cmd.get("trace") or ())) or "—"
+                lines.append(f"| `{cmd['code']}` | {fields_col} | `{perm}` | {writes} | {trace} |")
+            lines.append("")
+
+    if evidence_report["enabled"]:
+        lines.append(render_evidence_markdown(evidence_report))
+
+    # Append compact summary of locked canonical invariants & waivers from SQLite
+    if config and config.lock and config.lock.artifact_types:
+        placeholders = ",".join("?" for _ in config.lock.artifact_types)
+        rows = db.execute(
+            f"SELECT id, type, title, source_file FROM artifacts "
+            f"WHERE defined = 1 AND type IN ({placeholders}) ORDER BY type, id",
+            config.lock.artifact_types,
+        ).fetchall()
+        if rows:
+            lines.extend(
+                [
+                    "## Canonical Invariants & Signed Waivers (Graph Registry)",
+                    "",
+                    f"**Total locked spec items:** {len(rows)}",
+                    "",
+                    "| ID | Type | Statement | Source |",
+                    "|---|---|---|---|",
+                ]
+            )
+            for row in rows:
+                title = str(row["title"] or "").replace("|", "\\|").replace("\n", " ")
+                lines.append(f"| `{row['id']}` | `{row['type']}` | {title} | `{row['source_file']}` |")
             lines.append("")
 
     return "\n".join(lines)

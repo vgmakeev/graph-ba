@@ -340,10 +340,11 @@ class FlowsConfig:
 
 @dataclass
 class LockConfig:
-    """Selective human sign-off lock over critical contracts, invariants, waivers, and flows."""
+    """Selective human sign-off lock over critical contracts, invariants, waivers, flows, and JDM rules."""
     file: str = "signoff.lock.json"
     artifact_types: List[str] = field(default_factory=list)
     include_flows: bool = True
+    include_jdm: bool = True
     contract_digest_files: List[str] = field(default_factory=list)
 
 
@@ -790,6 +791,7 @@ def load_config(root: Path) -> ProjectConfig:
             file=str(lock_data.get("file", "signoff.lock.json")),
             artifact_types=list(lock_data.get("artifact_types", [])),
             include_flows=bool(lock_data.get("include_flows", True)),
+            include_jdm=bool(lock_data.get("include_jdm", True)),
             contract_digest_files=list(lock_data.get("contract_digest_files", [])),
         )
 

@@ -318,3 +318,182 @@ def load_jdm_provider_graph(
                 )
 
     return merged
+
+
+def _strip_jdm_layout(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a layout-independent canonical projection of a JDM document for stable hashing.
+
+    Visual node coordinates (`position`) are stripped so rearranging boxes in GoRules Editor
+    never causes false sign-off drift, while any change to `metadata` (including `why` / `traces`),
+    conditions, outputs, `_description`, wiring, or `testCases` changes the SHA-256 hash.
+    """
+    clean_nodes = []
+    for node in data.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        copy = {k: v for k, v in node.items() if k != "position"}
+        clean_nodes.append(copy)
+    return {
+        "contentType": data.get("contentType", ""),
+        "metadata": data.get("metadata") or {},
+        "nodes": clean_nodes,
+        "edges": data.get("edges") or [],
+        "testCases": data.get("testCases") or [],
+    }
+
+
+def load_jdm_documents(root: Path, config: ProjectConfig | None) -> list[dict[str, Any]]:
+    """Load configured GoRules JDM files with metadata, decision tables, and embedded testCases."""
+    if not config:
+        return []
+    resolved_root = root.resolve()
+    docs: list[dict[str, Any]] = []
+    for path in provider_jdm_files(root, config):
+        try:
+            rel_path = str(path.relative_to(resolved_root))
+        except ValueError:
+            rel_path = str(path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not _is_jdm_document(data):
+            continue
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        doc_id = str(meta.get("id") or path.stem.replace(".jdm", "")).strip()
+        title = str(meta.get("title") or data.get("name") or doc_id).strip()
+        tables = []
+        for node in data.get("nodes") or []:
+            if isinstance(node, dict) and node.get("type") == "decisionTableNode":
+                content = node.get("content") if isinstance(node.get("content"), dict) else {}
+                tables.append(
+                    {
+                        "id": str(node.get("id") or ""),
+                        "name": str(node.get("name") or node.get("id") or ""),
+                        "hit_policy": str(content.get("hitPolicy") or "first"),
+                        "inputs": content.get("inputs") or [],
+                        "outputs": content.get("outputs") or [],
+                        "rules": content.get("rules") or [],
+                    }
+                )
+        docs.append(
+            {
+                "id": doc_id,
+                "title": title,
+                "rel_path": rel_path,
+                "domain": str(meta.get("domain") or ""),
+                "owner": str(meta.get("owner") or ""),
+                "effective_date": str(meta.get("effective_date") or ""),
+                "why": str(meta.get("why") or data.get("description") or "").strip(),
+                "traces": [str(t) for t in (meta.get("traces") or []) if t],
+                "tables": tables,
+                "test_cases": [tc for tc in (data.get("testCases") or []) if isinstance(tc, dict)],
+                "canonical": _strip_jdm_layout(data),
+            }
+        )
+    return docs
+
+
+def _fmt_jdm_cell(val: Any) -> str:
+    raw = str(val or "").strip()
+    if not raw or raw == '""':
+        return "—"
+    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1]
+    return raw.replace("|", "\\|").replace("\n", " ")
+
+
+def render_jdm_literate_markdown(root: Path, config: ProjectConfig | None) -> str:
+    """Render GoRules JDM files as human-readable literate decision specs (WHY + Tables + Examples)."""
+    docs = load_jdm_documents(root, config)
+    if not docs:
+        return ""
+
+    lines = [
+        "## Executable Decision Tables (GoRules JDM = Spec + Code + Tests)",
+        "",
+        f"**JDM decision models:** {len(docs)} · "
+        f"**Rules:** {sum(len(t['rules']) for d in docs for t in d['tables'])} · "
+        f"**Embedded examples (`testCases`):** {sum(len(d['test_cases']) for d in docs)}",
+        "",
+    ]
+
+    for doc in docs:
+        lines.append(f"### {doc['title']} (`{doc['id']}`)")
+        lines.append("")
+        meta_bits = [f"**Source:** `{doc['rel_path']}`"]
+        if doc["owner"]:
+            meta_bits.append(f"**Owner:** {doc['owner']}")
+        if doc["effective_date"]:
+            meta_bits.append(f"**Effective:** {doc['effective_date']}")
+        lines.append("- " + " · ".join(meta_bits))
+        if doc["traces"]:
+            lines.append("- **Traces:** " + ", ".join(f"`{t}`" for t in doc["traces"]))
+        lines.append("")
+
+        if doc["why"]:
+            lines.append(f"> **Почему / Здравый смысл:** {doc['why']}")
+            lines.append("")
+
+        for table in doc["tables"]:
+            inputs = [i for i in table["inputs"] if isinstance(i, dict)]
+            outputs = [o for o in table["outputs"] if isinstance(o, dict)]
+            rules = [r for r in table["rules"] if isinstance(r, dict)]
+            lines.append(
+                f"#### {table['name']} (`hitPolicy={table['hit_policy']}`, {len(rules)} rules)"
+            )
+            lines.append("")
+            lines.append("| Rule ID | Условия (WHEN / IF) | Решение / Эффект (THEN) | Физический смысл / Rationale |")
+            lines.append("|---|---|---|---|")
+            for idx, rule in enumerate(rules, 1):
+                rid = str(rule.get("_id") or f"row_{idx}")
+                cond_bits = []
+                for inp in inputs:
+                    iid = inp.get("id")
+                    val = _fmt_jdm_cell(rule.get(iid))
+                    if val != "—":
+                        label = str(inp.get("name") or inp.get("field") or iid)
+                        cond_bits.append(f"{label} = `{val}`")
+                cond_str = "; ".join(cond_bits) or "*(always)*"
+
+                out_bits = []
+                for out in outputs:
+                    oid = out.get("id")
+                    val = _fmt_jdm_cell(rule.get(oid))
+                    if val in ("—", "0"):
+                        continue
+                    label = str(out.get("name") or out.get("field") or oid)
+                    out_bits.append(f"**{label}**: {val}")
+                out_str = "; ".join(out_bits) or "—"
+
+                rationale = _fmt_jdm_cell(rule.get("_description") or rule.get("description") or "")
+                lines.append(f"| `{rid}` | {cond_str} | {out_str} | {rationale} |")
+            lines.append("")
+
+        if doc["test_cases"]:
+            lines.append("#### Исполняемые примеры (`testCases`)")
+            lines.append("")
+            lines.append("| Example | Сценарий | Ожидаемые правила | Ожидаемый исход |")
+            lines.append("|---|---|---|---|")
+            for tc in doc["test_cases"]:
+                tc_id = str(tc.get("id") or "—")
+                tc_name = _fmt_jdm_cell(tc.get("name") or "")
+                exp_rules = ", ".join(f"`{r}`" for r in (tc.get("expectedRuleIds") or ())) or "—"
+                outcome_bits = []
+                if tc.get("expectedBlockerCodes"):
+                    outcome_bits.append(
+                        "blockers: " + ", ".join(f"`{c}`" for c in tc["expectedBlockerCodes"])
+                    )
+                if tc.get("expectedWarningCodes"):
+                    outcome_bits.append(
+                        "warnings: " + ", ".join(f"`{c}`" for c in tc["expectedWarningCodes"])
+                    )
+                if "expectedPrintDelta" in tc or "expectedLacquerDelta" in tc:
+                    pd = tc.get("expectedPrintDelta", 0)
+                    ld = tc.get("expectedLacquerDelta", 0)
+                    outcome_bits.append(f"Δпечать={pd:+d}, Δлак={ld:+d}")
+                outcome_str = "; ".join(outcome_bits) or "allowed"
+                lines.append(f"| `{tc_id}` | {tc_name} | {exp_rules} | {outcome_str} |")
+            lines.append("")
+
+    return "\n".join(lines)
